@@ -298,6 +298,13 @@ public sealed class ForcedSubtitleProcessor
             return null;
         }
 
+        // Only now look at the disk (the search hashes the file). Checking every video up front meant thousands of
+        // slow file checks on a network share after every library scan, almost all for videos that needed nothing.
+        if (!File.Exists(video.Path))
+        {
+            return null;
+        }
+
         var wantForced = need == Need.Forced;
         var query = _inspector.BuildQuery(video, language, wantForced ? ForeignPartsFilter.Only : ForeignPartsFilter.Exclude);
         if (query is null)
@@ -413,7 +420,8 @@ public sealed class ForcedSubtitleProcessor
 
         return _libraryManager.GetItemList(query)
             .OfType<Video>()
-            .Where(v => v.VideoType == VideoType.VideoFile && !string.IsNullOrEmpty(v.Path) && File.Exists(v.Path))
+            // Whether the file is really there is checked only for videos that need a search (see ProcessAsync).
+            .Where(v => v.VideoType == VideoType.VideoFile && !string.IsNullOrEmpty(v.Path))
             .ToList();
     }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -29,6 +30,9 @@ public sealed class SubtitleInspector
     private readonly IMediaSourceManager _mediaSourceManager;
     private readonly ILibraryManager _libraryManager;
 
+    // The names a language goes by never change, so each is looked up once (it searches every known culture).
+    private readonly ConcurrentDictionary<string, HashSet<string>> _aliases = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// Initializes a new instance of the <see cref="SubtitleInspector"/> class.
     /// </summary>
@@ -48,7 +52,7 @@ public sealed class SubtitleInspector
     /// <returns>The current subtitle state.</returns>
     public SubtitleState Inspect(Video video, string language)
     {
-        var aliases = GetAliases(language);
+        var aliases = _aliases.GetOrAdd(language, GetAliases);
         var streams = _mediaSourceManager.GetMediaStreams(video.Id);
 
         bool hasForced = false, hasFull = false;
