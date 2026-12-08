@@ -200,7 +200,7 @@ public class SearchAgainTests
     private static readonly System.DateTime Now = new(2026, 10, 11, 12, 0, 0, System.DateTimeKind.Utc);
     private static readonly PluginConfiguration Config = new() { RecheckAfterDays = 14 };
 
-    private static bool Search(ScanStatus? status, double hoursAgo, string? detail = null, string? savedPath = null, bool fileExists = true)
+    private static bool Search(ScanStatus? status, double hoursAgo, string? detail = null, string? savedPath = null, bool fileExists = true, bool isRecent = false)
     {
         var record = status is null ? null : new ScanRecord
         {
@@ -209,7 +209,7 @@ public class SearchAgainTests
             Detail = detail,
             SavedPath = savedPath
         };
-        return ForcedSubtitleProcessor.ShouldSearch(record, Config, Now, _ => fileExists);
+        return ForcedSubtitleProcessor.ShouldSearch(record, Config, Now, _ => fileExists, isRecent);
     }
 
     [Fact]
@@ -235,14 +235,41 @@ public class SearchAgainTests
     }
 
     [Fact]
-    public void Error_WaitsOneDay()
+    public void NotFound_RecentVideo_RetriesNextDay()
     {
-        Assert.False(Search(ScanStatus.Error, 23, "Access denied"));
+        Assert.False(Search(ScanStatus.NotFound, 6, isRecent: true));
+        Assert.True(Search(ScanStatus.NotFound, 24, isRecent: true));
+    }
+
+    // The daily run checks each video a little after the same time each day; a wait of exactly 24 hours (or 14 days)
+    // would then miss by seconds and slip a whole day.
+    [Fact]
+    public void DailyRun_SlightlyUnderTheWait_StillSearches()
+    {
+        Assert.True(Search(ScanStatus.NotFound, (14 * 24) - 0.1));
+        Assert.True(Search(ScanStatus.NotFound, 23.9, isRecent: true));
+        Assert.True(Search(ScanStatus.Error, 23.9, "Access denied"));
+    }
+
+    [Fact]
+    public void Error_WaitsAboutADay()
+    {
+        Assert.False(Search(ScanStatus.Error, 12, "Access denied"));
         Assert.True(Search(ScanStatus.Error, 24, "Access denied"));
     }
 
     [Fact]
     public void QuotaError_RetriesNextRun() => Assert.True(Search(ScanStatus.Error, 1, "Quota reached, will retry next run"));
+
+    [Fact]
+    public void Recent_WhenAddedOrAiredInLastTwoWeeks()
+    {
+        var old = Now.AddYears(-3);
+        Assert.True(ForcedSubtitleProcessor.IsRecent(Now.AddDays(-2), null, Now));
+        Assert.True(ForcedSubtitleProcessor.IsRecent(old, Now.AddDays(-3), Now));
+        Assert.False(ForcedSubtitleProcessor.IsRecent(old, null, Now));
+        Assert.False(ForcedSubtitleProcessor.IsRecent(Now.AddDays(-30), Now.AddDays(-40), Now));
+    }
 }
 
 public class QuotaResetTests

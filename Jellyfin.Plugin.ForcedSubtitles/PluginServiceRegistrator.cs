@@ -25,5 +25,6 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<SubtitleSaver>();
         serviceCollection.AddSingleton<ForcedSubtitleProcessor>();
         serviceCollection.AddHostedService<DownloadLimitMonitor>();
+        serviceCollection.AddHostedService<NewVideoWatcher>();
     }
 }

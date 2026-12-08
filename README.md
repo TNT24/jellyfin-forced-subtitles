@@ -35,8 +35,9 @@ This plugin goes through your library, works out what each video is missing, and
 
 - **Checks locally first.** It reads the existing audio and subtitle tracks, so videos that are already covered never touch the API.
 - **Smart matching.** It ranks exact file-hash matches first, then release-name similarity, trusted uploaders, non-SDH and popularity. Machine translations are skipped.
-- **Runs by itself.** It runs as a daily scheduled task and after every library scan, and there's a **Run now** button.
-- **Remembers results.** Nothing is downloaded twice, and titles with no forced subtitle aren't searched again until a set number of days has passed.
+- **Runs by itself.** It runs as a daily scheduled task, and checks new videos a couple of minutes after Jellyfin adds them (library scans, real-time monitoring and Sonarr/Radarr imports). There's also a **Run now** button.
+- **Remembers results.** Nothing is downloaded twice, and titles with no forced subtitle aren't searched again until a set number of days has passed. New episodes and films are the exception: subtitles often appear in the days after release, so for the first two weeks they're searched again daily.
+- **Search again on demand.** Type a show or movie name, pick it from the drop-down (and a season, if you like) and search for it again straight away.
 - **Keeps media folders clean.** Subtitles go to Jellyfin's metadata folder by default, or next to the video if you prefer.
 - **Discord notifications (optional).** Add a webhook URL and each run posts the subtitles it downloaded. You're also told when the OpenSubtitles login stops working or the daily download limit runs out.
 - **Adds a manual search source.** Jellyfin's *Edit subtitles → Search* dialog gets an **OpenSubtitles (Forced aware)** source, with forced results tagged `[FORCED]`.
@@ -97,15 +98,20 @@ Jellyfin picks the build that matches your server version, and new releases appe
 | Movies / TV episodes | Both on | Which kinds of video to check. |
 | Full subtitles for foreign audio | On | Fetch a full subtitle when the audio isn't in your language. |
 | Where to save | Metadata folder | Jellyfin's metadata folder, next to the video, or each library's own setting. |
-| Check after library scans | On | Check newly added videos straight after a scan, in the background. |
+| Check new videos as soon as they're added | On | Check videos a couple of minutes after Jellyfin adds them, in the background: after a library scan, real-time monitoring or a Sonarr/Radarr import. |
 | Require hash match | Off | Only accept subtitles made for your exact file. |
 | Skip machine translations | On | Ignore AI or machine-translated subtitles. |
-| Re-search after (days) | 14 | How long to wait before searching again for a video where nothing was found. |
+| Re-search after (days) | 14 | How long to wait before searching again for a video where nothing was found. Videos added or released in the last two weeks are searched again daily. |
 | Max downloads per run | 20 | Stops each run at this many downloads. Keep it at or below your daily allowance. |
 
 The **Results** panel lists what was found, what was downloaded and what wasn't available, with **Run now**,
 **Refresh** and **Forget history** buttons. The account box at the top also shows when the daily download limit is
 used up and when it renews.
+
+**Search again** searches OpenSubtitles for one show, season or movie straight away, without waiting for the
+re-search period. Start typing a name, pick it from the drop-down, choose a season (or leave *All seasons*) and click
+**Search again**. Each row in the Results panel also has its own **Search again** button. Subtitles the plugin already
+downloaded are kept. If a check is already running, the search starts as soon as it finishes.
 
 The **Log** panel shows what the plugin has done since Jellyfin last started: each run, each download and where it was
 saved, and anything that went wrong. Everything in it also goes to Jellyfin's server log (Dashboard → **Logs**,

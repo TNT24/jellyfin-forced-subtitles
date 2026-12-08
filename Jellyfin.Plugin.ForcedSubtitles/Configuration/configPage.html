@@ -26,6 +26,15 @@
             #ForcedSubsConfigPage .fs-log-msg { overflow-wrap: anywhere; }
             #ForcedSubsConfigPage .fs-log-Warning .fs-log-msg { color: #ffb74d; }
             #ForcedSubsConfigPage .fs-log-Error .fs-log-msg { color: #ef5350; }
+            #ForcedSubsConfigPage .fs-find { position: relative; }
+            #ForcedSubsConfigPage .fs-find-list { position: absolute; left: 0; right: 0; z-index: 10; max-height: 20em; overflow-y: auto; background: #202020; border: 1px solid rgba(255,255,255,.15); border-radius: 0 0 6px 6px; box-shadow: 0 8px 20px rgba(0,0,0,.5); }
+            #ForcedSubsConfigPage .fs-find-item { display: block; width: 100%; padding: .6em 1em; text-align: left; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+            #ForcedSubsConfigPage .fs-find-item:hover, #ForcedSubsConfigPage .fs-find-item.fs-active { background: rgba(255,255,255,.1); }
+            #ForcedSubsConfigPage .fs-find-type { opacity: .6; font-size: .85em; margin-left: .5em; }
+            #ForcedSubsConfigPage .fs-find-empty { padding: .6em 1em; opacity: .7; }
+            #ForcedSubsConfigPage .fs-row { display: flex; align-items: center; gap: .8em; }
+            #ForcedSubsConfigPage .fs-row .listItemBody { flex: 1; min-width: 0; }
+            #ForcedSubsConfigPage .fs-again { flex: none; margin: 0; font-size: .85em; }
             @media (max-width: 600px) { #ForcedSubsConfigPage .fs-log-row { flex-direction: column; gap: 0; } }
             @media (max-width: 600px) { #ForcedSubsConfigPage .fs-header { flex-direction: column; align-items: flex-start; } }
         </style>
@@ -121,9 +130,9 @@
                         <div class="checkboxContainer checkboxContainer-withDescription">
                             <label class="emby-checkbox-label">
                                 <input id="CheckOnLibraryScan" type="checkbox" is="emby-checkbox" />
-                                <span>Check new videos after each library scan</span>
+                                <span>Check new videos as soon as they're added</span>
                             </label>
-                            <div class="fieldDescription checkboxFieldDescription">Full checks run from the "Download missing forced subtitles" scheduled task (daily at 3am by default, under Scheduled Tasks → Subtitles).</div>
+                            <div class="fieldDescription checkboxFieldDescription">A couple of minutes after Jellyfin adds a video (a library scan, real-time monitoring, or a Sonarr/Radarr import). If nothing is found for a video added or released in the last two weeks, it's searched again daily instead of waiting the re-search period below. Full checks run from the "Download missing forced subtitles" scheduled task (daily at 3am by default, under Scheduled Tasks → Subtitles).</div>
                         </div>
                     </div>
 
@@ -177,7 +186,7 @@
                         <div class="inputContainer">
                             <label class="inputLabel inputLabelUnfocused" for="RecheckAfterDays">Re-search after (days)</label>
                             <input id="RecheckAfterDays" type="number" min="1" is="emby-input" />
-                            <div class="fieldDescription">How long to wait before searching again for a video where nothing was found.</div>
+                            <div class="fieldDescription">How long to wait before searching again for a video where nothing was found. Videos added or released in the last two weeks are searched again daily.</div>
                         </div>
                         <div class="inputContainer">
                             <label class="inputLabel inputLabelUnfocused" for="MaxDownloadsPerRun">Max downloads per run</label>
@@ -188,6 +197,26 @@
 
                     <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
                 </form>
+
+                <div class="verticalSection" style="margin-top:2em">
+                    <h2 class="sectionTitle">Search again</h2>
+                    <div class="fieldDescription">Pick a show or movie to search OpenSubtitles for it again now, without waiting for the re-search period. Subtitles this plugin already downloaded are kept.</div>
+                    <div class="fs-find">
+                        <div class="inputContainer" style="margin:1em 0 0">
+                            <label class="inputLabel inputLabelUnfocused" for="FsFind">Show or movie</label>
+                            <input id="FsFind" type="text" is="emby-input" autocomplete="off" placeholder="Start typing a name…" />
+                        </div>
+                        <div id="FsFindList" class="fs-find-list" hidden></div>
+                    </div>
+                    <div class="selectContainer" id="FsSeasonBox" style="margin:1em 0 0" hidden>
+                        <label class="selectLabel" for="FsSeason">Season</label>
+                        <select is="emby-select" id="FsSeason" class="emby-select-withcolor emby-select"></select>
+                    </div>
+                    <div class="fs-buttons">
+                        <button is="emby-button" type="button" id="FsResearch" class="raised emby-button" disabled><span>Search again</span></button>
+                    </div>
+                    <div id="FsResearchStatus" class="fs-status" hidden></div>
+                </div>
 
                 <div class="verticalSection" style="margin-top:2em">
                     <h2 class="sectionTitle">Results</h2>
@@ -305,9 +334,11 @@
                             ' · None available: ' + (c.NotFound || 0) +
                             ' · Errors: ' + (c.Error || 0);
                         $('#ReportList').innerHTML = (r.Recent || []).map(function (x) {
-                            return '<div class="listItem"><div class="listItemBody">' +
+                            var again = x.Status === 'Downloaded' ? '' :
+                                '<button is="emby-button" type="button" class="emby-button fs-again" data-id="' + esc(x.ItemId) + '"><span>Search again</span></button>';
+                            return '<div class="listItem fs-row"><div class="listItemBody">' +
                                 '<div class="listItemBodyText"><span class="fs-tag fs-tag-' + esc(x.Status) + '">' + esc(labels[x.Status] || x.Status) + '</span>' + esc(x.Name) + '</div>' +
-                                '<div class="listItemBodyText secondary">' + esc(x.Detail) + ' · ' + esc(new Date(x.LastChecked).toLocaleString()) + '</div></div></div>';
+                                '<div class="listItemBodyText secondary">' + esc(x.Detail) + ' · ' + esc(new Date(x.LastChecked).toLocaleString()) + '</div></div>' + again + '</div>';
                         }).join('');
                     }, function () {
                         $('#ReportCounts').textContent = 'No results yet.';
@@ -407,6 +438,148 @@
                         loadReport();
                         loadLog();
                     });
+                });
+
+                // Search again: type a name, pick from the drop-down, optionally narrow a show to one season.
+                var findTimer = null;
+                var findSeq = 0;
+                var findResults = [];
+                var findActive = -1;
+                var picked = null;
+
+                function research(itemId, statusBox) {
+                    var show = function (ok, msg) {
+                        if (statusBox) {
+                            statusBox.hidden = false;
+                            statusBox.innerHTML = '<span class="' + (ok ? 'fs-ok">' : 'fs-bad">') + esc(msg) + '</span>';
+                        } else {
+                            Dashboard.alert(msg);
+                        }
+                    };
+                    return post('ForcedSubtitles/Research?itemId=' + encodeURIComponent(itemId)).then(function (r) {
+                        show(r.Started, r.Message);
+                    }, function () {
+                        show(false, 'Could not start the search. See the log below.');
+                    }).finally(function () {
+                        loadStatus();
+                        loadLog();
+                    });
+                }
+
+                function closeFind() {
+                    $('#FsFindList').hidden = true;
+                    findActive = -1;
+                }
+
+                function renderFind() {
+                    var list = $('#FsFindList');
+                    list.innerHTML = findResults.length === 0
+                        ? '<div class="fs-find-empty">No shows or movies match.</div>'
+                        : findResults.map(function (x, i) {
+                            return '<button type="button" class="fs-find-item' + (i === findActive ? ' fs-active' : '') + '" data-index="' + i + '">' +
+                                esc(x.Name) + (x.Year ? ' (' + esc(x.Year) + ')' : '') +
+                                '<span class="fs-find-type">' + esc(x.Type) + '</span></button>';
+                        }).join('');
+                    list.hidden = false;
+                }
+
+                function pick(x) {
+                    picked = x;
+                    closeFind();
+                    $('#FsFind').value = x.Name + (x.Year ? ' (' + x.Year + ')' : '');
+                    $('#FsResearch').disabled = false;
+                    $('#FsResearchStatus').hidden = true;
+                    var box = $('#FsSeasonBox');
+                    var select = $('#FsSeason');
+                    if (x.Type !== 'Show') {
+                        box.hidden = true;
+                        return;
+                    }
+                    select.innerHTML = '<option value="' + esc(x.Id) + '">All seasons</option>';
+                    box.hidden = false;
+                    ApiClient.getJSON(ApiClient.getUrl('ForcedSubtitles/Seasons', { seriesId: x.Id })).then(function (seasons) {
+                        if (picked !== x) {
+                            return;
+                        }
+                        select.innerHTML = '<option value="' + esc(x.Id) + '">All seasons</option>' + seasons.map(function (s) {
+                            return '<option value="' + esc(s.Id) + '">' + esc(s.Name) + '</option>';
+                        }).join('');
+                    });
+                }
+
+                $('#FsFind').addEventListener('input', function () {
+                    var term = this.value.trim();
+                    picked = null;
+                    $('#FsResearch').disabled = true;
+                    $('#FsSeasonBox').hidden = true;
+                    clearTimeout(findTimer);
+                    if (term.length < 2) {
+                        closeFind();
+                        return;
+                    }
+                    findTimer = setTimeout(function () {
+                        var seq = ++findSeq;
+                        ApiClient.getJSON(ApiClient.getUrl('ForcedSubtitles/Find', { term: term })).then(function (items) {
+                            // Ignore answers to older keystrokes that arrive late.
+                            if (seq !== findSeq) {
+                                return;
+                            }
+                            findResults = items;
+                            findActive = items.length > 0 ? 0 : -1;
+                            renderFind();
+                        });
+                    }, 250);
+                });
+
+                $('#FsFind').addEventListener('keydown', function (e) {
+                    var list = $('#FsFindList');
+                    if (list.hidden || findResults.length === 0) {
+                        return;
+                    }
+                    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        findActive = (findActive + (e.key === 'ArrowDown' ? 1 : findResults.length - 1)) % findResults.length;
+                        renderFind();
+                    } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (findActive >= 0) {
+                            pick(findResults[findActive]);
+                        }
+                    } else if (e.key === 'Escape') {
+                        closeFind();
+                    }
+                });
+
+                // mousedown rather than click, so the pick happens before the input loses focus and the list closes.
+                $('#FsFindList').addEventListener('mousedown', function (e) {
+                    var item = e.target.closest('.fs-find-item');
+                    if (item) {
+                        e.preventDefault();
+                        pick(findResults[parseInt(item.getAttribute('data-index'), 10)]);
+                    }
+                });
+
+                $('#FsFind').addEventListener('blur', function () {
+                    setTimeout(closeFind, 150);
+                });
+
+                $('#FsResearch').addEventListener('click', function () {
+                    if (!picked) {
+                        return;
+                    }
+                    var itemId = picked.Type === 'Show' ? $('#FsSeason').value || picked.Id : picked.Id;
+                    var status = $('#FsResearchStatus');
+                    status.hidden = false;
+                    status.textContent = 'Starting…';
+                    research(itemId, status);
+                });
+
+                $('#ReportList').addEventListener('click', function (e) {
+                    var btn = e.target.closest('.fs-again');
+                    if (btn) {
+                        btn.disabled = true;
+                        research(btn.getAttribute('data-id'));
+                    }
                 });
 
                 $('#FsLogRefresh').addEventListener('click', loadLog);

@@ -26,6 +26,15 @@ public sealed class ForcedSubtitleProcessor
     // Failed videos wait this long before another try, so a permanent failure doesn't cost a search every run.
     private static readonly TimeSpan ErrorRetryAfter = TimeSpan.FromDays(1);
 
+    // Subtitles for a new episode or film are often uploaded in the days after it comes out, so a recent
+    // video where nothing was found is searched again daily for this long, instead of waiting RecheckAfterDays.
+    private static readonly TimeSpan RecentWindow = TimeSpan.FromDays(14);
+    private static readonly TimeSpan RecentRecheckAfter = TimeSpan.FromDays(1);
+
+    // Waits are shortened by this much, so the daily 3am run picks up what the previous one checked a few
+    // seconds or minutes after 3am, instead of each wait slipping by a whole extra day.
+    private static readonly TimeSpan Slack = TimeSpan.FromHours(4);
+
     private readonly ILibraryManager _libraryManager;
     private readonly SubtitleSaver _saver;
     private readonly IProviderManager _providerManager;
@@ -82,24 +91,61 @@ public sealed class ForcedSubtitleProcessor
     public bool IsRunning => _runLock.CurrentCount == 0;
 
     /// <summary>Checks videos and downloads missing subtitles.</summary>
-    /// <param name="newItemsOnly">Only look at videos never checked before (used after library scans).</param>
+    /// <param name="newItemsOnly">Only look at videos never checked before (used after library scans and imports).</param>
     /// <param name="progress">Progress reporter (0-100).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>A task.</returns>
-    public async Task RunAsync(bool newItemsOnly, IProgress<double> progress, CancellationToken cancellationToken)
+    /// <returns>What happened.</returns>
+    public Task<RunResult> RunAsync(bool newItemsOnly, IProgress<double> progress, CancellationToken cancellationToken)
+        => RunCoreAsync(newItemsOnly, null, null, progress, cancellationToken);
+
+    /// <summary>
+    /// Searches again for the given videos straight away, ignoring when they were last searched.
+    /// Waits for a check that is already running to finish first.
+    /// </summary>
+    /// <param name="label">What was picked, for the log (e.g. the show's name).</param>
+    /// <param name="videos">The videos to search for.</param>
+    public void ResearchInBackground(string label, IReadOnlyList<Video> videos)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RunCoreAsync(false, videos, label, new Progress<double>(), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _activity.Error("Re-search failed", ex);
+            }
+        });
+    }
+
+    private async Task<RunResult> RunCoreAsync(bool newItemsOnly, IReadOnlyList<Video>? only, string? label, IProgress<double> progress, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         if (!_client.IsConfigured)
         {
             _activity.Warning("No OpenSubtitles API key configured; skipping run");
-            return;
+            return RunResult.NotRun;
         }
 
-        // A scheduled run and a post-scan run shouldn't overlap and double-download.
-        if (!await _runLock.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        // A scheduled run and a post-scan run shouldn't overlap and double-download. A re-search the user
+        // asked for waits its turn instead of being dropped.
+        if (only is not null)
         {
-            _activity.Info("A check is already running; skipping this one");
-            return;
+            if (!await _runLock.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+            {
+                _activity.Info($"Re-search of {label} will start when the current check finishes");
+                await _runLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        else if (!await _runLock.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        {
+            if (!newItemsOnly)
+            {
+                _activity.Info("A check is already running; skipping this one");
+            }
+
+            return RunResult.Busy;
         }
 
         try
@@ -107,8 +153,8 @@ public sealed class ForcedSubtitleProcessor
             // Searching is pointless while nothing can be downloaded; the next run picks up where this left off.
             if (_client.DownloadsBlockedUntil is DateTime blocked)
             {
-                _activity.Info($"Daily download limit used up until {FormatUtc(blocked)}; skipping run");
-                return;
+                _activity.Info($"Daily download limit used up until {FormatUtc(blocked)}; skipping {(only is null ? "run" : "re-search of " + label)}");
+                return RunResult.NotRun;
             }
 
             // Check the login once up front; otherwise bad credentials turn every video into an error.
@@ -120,10 +166,10 @@ public sealed class ForcedSubtitleProcessor
             {
                 _activity.Warning("Can't log in to OpenSubtitles; skipping run: " + ex.Message);
                 await _notifier.LoginFailedAsync(ex.Message, cancellationToken).ConfigureAwait(false);
-                return;
+                return RunResult.NotRun;
             }
 
-            if (!newItemsOnly)
+            if (!newItemsOnly && only is null)
             {
                 var removed = _store.RemoveWhereMissing(id => _libraryManager.GetItemById(id) is not null);
                 if (removed > 0)
@@ -132,14 +178,19 @@ public sealed class ForcedSubtitleProcessor
                 }
             }
 
-            var videos = GetVideos(config);
-            if (!newItemsOnly)
+            var videos = only ?? GetVideos(config);
+            if (only is not null)
+            {
+                _activity.Info($"Searching again for {label} ({videos.Count} {(videos.Count == 1 ? "video" : "videos")})");
+            }
+            else if (!newItemsOnly)
             {
                 _activity.Info($"Checking {videos.Count} videos");
             }
 
             int downloads = 0, searched = 0, notFound = 0, errors = 0;
             var downloaded = new List<DownloadedSubtitle>();
+            var notAnalyzed = new HashSet<Guid>();
             for (int i = 0; i < videos.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -152,7 +203,14 @@ public sealed class ForcedSubtitleProcessor
                     continue;
                 }
 
-                var outcome = await ProcessAsync(video, record, config, downloaded, cancellationToken).ConfigureAwait(false);
+                // A re-search ignores the wait after "none available" or an error. A subtitle this plugin
+                // downloaded that is still on disk is kept, though: Jellyfin may just not have picked it up yet.
+                if (only is not null && record?.Status != ScanStatus.Downloaded)
+                {
+                    record = null;
+                }
+
+                var outcome = await ProcessAsync(video, record, config, downloaded, notAnalyzed, cancellationToken).ConfigureAwait(false);
                 if (outcome is null)
                 {
                     continue;
@@ -196,12 +254,18 @@ public sealed class ForcedSubtitleProcessor
             progress.Report(100);
 
             // Post-scan runs usually find nothing new; only mention them when they did something.
-            if (!newItemsOnly || searched > 0)
+            if (only is not null)
+            {
+                _activity.Info($"Re-search of {label} done: {downloads} downloaded, {notFound} with none available, {errors} failed"
+                    + (notAnalyzed.Count > 0 ? $", {notAnalyzed.Count} not scanned by Jellyfin yet" : string.Empty));
+            }
+            else if (!newItemsOnly || searched > 0)
             {
                 _activity.Info($"{(newItemsOnly ? "New videos checked" : "Done")}: {downloads} downloaded, {notFound} with none available, {errors} failed");
             }
 
             await _notifier.DownloadsAsync(downloaded, cancellationToken).ConfigureAwait(false);
+            return new RunResult(true, false, notAnalyzed);
         }
         finally
         {
@@ -237,8 +301,9 @@ public sealed class ForcedSubtitleProcessor
     /// <param name="config">Settings.</param>
     /// <param name="now">Current time (UTC).</param>
     /// <param name="fileExists">Checks whether a file exists.</param>
+    /// <param name="isRecent">The video was added or released recently (see <see cref="IsRecent"/>).</param>
     /// <returns>True to search.</returns>
-    internal static bool ShouldSearch(ScanRecord? previous, PluginConfiguration config, DateTime now, Func<string, bool> fileExists)
+    internal static bool ShouldSearch(ScanRecord? previous, PluginConfiguration config, DateTime now, Func<string, bool> fileExists, bool isRecent = false)
     {
         switch (previous?.Status)
         {
@@ -251,22 +316,34 @@ public sealed class ForcedSubtitleProcessor
                 return previous.SavedPath is not null && !fileExists(previous.SavedPath);
 
             case ScanStatus.NotFound:
-                return previous.LastChecked <= now.AddDays(-Math.Max(1, config.RecheckAfterDays));
+                var wait = isRecent ? RecentRecheckAfter : TimeSpan.FromDays(Math.Max(1, config.RecheckAfterDays));
+                return previous.LastChecked <= now - wait + Slack;
 
             // Out of downloads last time: nothing was wrong with the video, so try again on the next run.
             case ScanStatus.Error when previous.Detail?.StartsWith("Quota", StringComparison.Ordinal) == true:
                 return true;
 
             default:
-                return previous.LastChecked <= now - ErrorRetryAfter;
+                return previous.LastChecked <= now - ErrorRetryAfter + Slack;
         }
+    }
+
+    /// <summary>Works out whether a video was added to Jellyfin or first aired recently.</summary>
+    /// <param name="dateCreated">When Jellyfin added it (UTC).</param>
+    /// <param name="premiereDate">When it was released or aired (UTC), if known.</param>
+    /// <param name="now">Current time (UTC).</param>
+    /// <returns>True when either is within the last two weeks.</returns>
+    internal static bool IsRecent(DateTime dateCreated, DateTime? premiereDate, DateTime now)
+    {
+        var newest = premiereDate is DateTime p && p > dateCreated ? p : dateCreated;
+        return newest >= now - RecentWindow;
     }
 
     /// <summary>
     /// Checks one video. Returns null when nothing changed and no record needs writing.
     /// A download is also added to <paramref name="downloaded"/>, for Discord.
     /// </summary>
-    private async Task<ScanRecord?> ProcessAsync(Video video, ScanRecord? previous, PluginConfiguration config, List<DownloadedSubtitle> downloaded, CancellationToken cancellationToken)
+    private async Task<ScanRecord?> ProcessAsync(Video video, ScanRecord? previous, PluginConfiguration config, List<DownloadedSubtitle> downloaded, HashSet<Guid> notAnalyzed, CancellationToken cancellationToken)
     {
         var language = string.IsNullOrWhiteSpace(config.ForcedLanguage) ? "eng" : config.ForcedLanguage.Trim();
         var state = _inspector.Inspect(video, language);
@@ -274,6 +351,7 @@ public sealed class ForcedSubtitleProcessor
         // Not probed yet (e.g. just added): we can't see its embedded tracks, so don't guess. Try again later.
         if (!state.IsAnalyzed)
         {
+            notAnalyzed.Add(video.Id);
             return null;
         }
 
@@ -293,7 +371,8 @@ public sealed class ForcedSubtitleProcessor
             return previous?.Status == ScanStatus.AlreadyHas ? null : Record(video, ScanStatus.AlreadyHas, Describe(state));
         }
 
-        if (!ShouldSearch(previous, config, DateTime.UtcNow, File.Exists))
+        var now = DateTime.UtcNow;
+        if (!ShouldSearch(previous, config, now, File.Exists, IsRecent(video.DateCreated, video.PremiereDate, now)))
         {
             return null;
         }
@@ -376,6 +455,35 @@ public sealed class ForcedSubtitleProcessor
         }
     }
 
+    /// <summary>
+    /// Lists the videos to re-search for a picked item: a show or season gives its episodes, a movie or
+    /// episode gives itself. Library and movie/episode settings don't apply: the user asked for this one.
+    /// </summary>
+    /// <param name="item">A series, season, movie or episode.</param>
+    /// <returns>The videos, which may be empty.</returns>
+    public List<Video> GetVideosFor(BaseItem item)
+    {
+        IEnumerable<BaseItem> items = item switch
+        {
+            Video v => [v],
+            Folder f => _libraryManager.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = [BaseItemKind.Episode, BaseItemKind.Movie],
+                IsVirtualItem = false,
+                Recursive = true,
+                AncestorIds = [f.Id],
+            }),
+            _ => []
+        };
+
+        return items
+            .OfType<Video>()
+            .Where(v => v.VideoType == VideoType.VideoFile && !string.IsNullOrEmpty(v.Path))
+            .OrderBy(v => (v as MediaBrowser.Controller.Entities.TV.Episode)?.ParentIndexNumber ?? 0)
+            .ThenBy(v => (v as MediaBrowser.Controller.Entities.TV.Episode)?.IndexNumber ?? 0)
+            .ToList();
+    }
+
     private List<Video> GetVideos(PluginConfiguration config)
     {
         var types = new List<BaseItemKind>();
@@ -437,4 +545,17 @@ public sealed class ForcedSubtitleProcessor
         Status = status,
         Detail = detail
     };
+}
+
+/// <summary>What a run did.</summary>
+/// <param name="Ran">The run went ahead.</param>
+/// <param name="WasBusy">It didn't, because another check was already running.</param>
+/// <param name="NotAnalyzed">Videos skipped because Jellyfin hadn't scanned their audio and subtitle tracks yet.</param>
+public sealed record RunResult(bool Ran, bool WasBusy, IReadOnlyCollection<Guid> NotAnalyzed)
+{
+    /// <summary>Gets the result of a run that didn't start because another was running.</summary>
+    public static RunResult Busy { get; } = new(false, true, []);
+
+    /// <summary>Gets the result of a run that couldn't do anything (no key, no login, or out of downloads).</summary>
+    public static RunResult NotRun { get; } = new(false, false, []);
 }

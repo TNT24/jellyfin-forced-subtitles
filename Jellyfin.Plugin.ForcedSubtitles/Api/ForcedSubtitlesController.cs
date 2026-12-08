@@ -2,9 +2,13 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.ForcedSubtitles.Notifications;
 using Jellyfin.Plugin.ForcedSubtitles.OpenSubtitles;
 using Jellyfin.Plugin.ForcedSubtitles.Scanning;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -167,6 +171,115 @@ public class ForcedSubtitlesController : ControllerBase
 
         _processor.RunInBackground(false);
         return new { Started = true, Message = "Check started in the background. Press Refresh in a minute to see results." };
+    }
+
+    /// <summary>Finds shows and movies by name, for the re-search box.</summary>
+    /// <param name="libraryManager">Library manager.</param>
+    /// <param name="term">Part of the name.</param>
+    /// <returns>Up to 15 matches.</returns>
+    [HttpGet("Find")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult<object> Find([FromServices] ILibraryManager libraryManager, [FromQuery] string? term)
+    {
+        if (string.IsNullOrWhiteSpace(term) || term.Trim().Length < 2)
+        {
+            return Array.Empty<object>();
+        }
+
+        return libraryManager.GetItemList(new InternalItemsQuery
+            {
+                SearchTerm = term.Trim(),
+                IncludeItemTypes = [BaseItemKind.Series, BaseItemKind.Movie],
+                IsVirtualItem = false,
+                Recursive = true,
+                Limit = 15,
+            })
+            .Select(i => new
+            {
+                i.Id,
+                i.Name,
+                Year = i.ProductionYear,
+                Type = i is Series ? "Show" : "Movie",
+            })
+            .ToList();
+    }
+
+    /// <summary>Lists a show's seasons, for the re-search box.</summary>
+    /// <param name="libraryManager">Library manager.</param>
+    /// <param name="seriesId">The show.</param>
+    /// <returns>The seasons in order.</returns>
+    [HttpGet("Seasons")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult<object> Seasons([FromServices] ILibraryManager libraryManager, [FromQuery] Guid seriesId)
+    {
+        if (libraryManager.GetItemById(seriesId) is not Series)
+        {
+            return Array.Empty<object>();
+        }
+
+        return libraryManager.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = [BaseItemKind.Season],
+                IsVirtualItem = false,
+                AncestorIds = [seriesId],
+                Recursive = true,
+            })
+            .OfType<Season>()
+            .OrderBy(s => s.IndexNumber ?? int.MaxValue)
+            .Select(s => new { s.Id, s.Name })
+            .ToList();
+    }
+
+    /// <summary>
+    /// Searches OpenSubtitles again for a show, season, movie or episode straight away, ignoring when it was last
+    /// searched. Runs in the background, after any check that is already running.
+    /// </summary>
+    /// <param name="libraryManager">Library manager.</param>
+    /// <param name="itemId">The show, season, movie or episode.</param>
+    /// <returns>Whether it started, and a message for the user.</returns>
+    [HttpPost("Research")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult<object> Research([FromServices] ILibraryManager libraryManager, [FromQuery] Guid itemId)
+    {
+        if (!_client.IsConfigured)
+        {
+            return new { Started = false, Message = "No OpenSubtitles API key. Enter one under Advanced, then save." };
+        }
+
+        if (_client.DownloadsBlockedUntil is DateTime until)
+        {
+            return new
+            {
+                Started = false,
+                Message = $"The daily download limit is used up until {ForcedSubtitleProcessor.FormatUtc(until)}. Try again after that.",
+            };
+        }
+
+        var item = libraryManager.GetItemById(itemId);
+        if (item is null)
+        {
+            return new { Started = false, Message = "That item isn't in Jellyfin any more." };
+        }
+
+        var videos = _processor.GetVideosFor(item);
+        if (videos.Count == 0)
+        {
+            return new { Started = false, Message = $"{item.Name} has no video files to search for." };
+        }
+
+        var label = item switch
+        {
+            Season s => $"{s.SeriesName} {s.Name}",
+            Episode e => $"{e.SeriesName} S{e.ParentIndexNumber:00}E{e.IndexNumber:00}",
+            _ => item.Name
+        };
+        var queued = _processor.IsRunning ? " It will start when the check that is running now finishes." : string.Empty;
+        _processor.ResearchInBackground(label, videos);
+        return new
+        {
+            Started = true,
+            Message = $"Searching again for {label} ({videos.Count} {(videos.Count == 1 ? "video" : "videos")}).{queued} Results appear below and in the log.",
+        };
     }
 
     /// <summary>Forgets scan history so every video is re-checked on the next run.</summary>
