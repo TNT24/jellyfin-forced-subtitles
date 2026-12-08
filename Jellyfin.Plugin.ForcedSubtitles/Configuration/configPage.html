@@ -26,6 +26,14 @@
             #ForcedSubsConfigPage .fs-log-msg { overflow-wrap: anywhere; }
             #ForcedSubsConfigPage .fs-log-Warning .fs-log-msg { color: #ffb74d; }
             #ForcedSubsConfigPage .fs-log-Error .fs-log-msg { color: #ef5350; }
+            #ForcedSubsConfigPage .fs-tabs { display: flex; gap: .3em; overflow-x: auto; border-bottom: 1px solid rgba(255,255,255,.15); margin-bottom: 1.2em; scrollbar-width: none; }
+            #ForcedSubsConfigPage .fs-tab { flex: none; padding: .8em 1.1em; background: none; border: 0; border-bottom: 3px solid transparent; color: inherit; font: inherit; font-weight: 500; opacity: .7; cursor: pointer; }
+            #ForcedSubsConfigPage .fs-tab:hover { opacity: 1; background: rgba(255,255,255,.05); }
+            #ForcedSubsConfigPage .fs-tab.fs-tab-active { opacity: 1; border-bottom-color: #00a4dc; }
+            #ForcedSubsConfigPage .fs-tab-dot { display: inline-block; width: .5em; height: .5em; border-radius: 50%; background: #ffb74d; margin-left: .4em; vertical-align: middle; }
+            #ForcedSubsConfigPage .fs-panel { display: none; }
+            #ForcedSubsConfigPage .fs-panel.fs-panel-active { display: block; }
+            #ForcedSubsConfigPage .fs-panel > .verticalSection + .verticalSection { margin-top: 2em; }
             #ForcedSubsConfigPage .fs-find { position: relative; }
             #ForcedSubsConfigPage .fs-find-list { position: absolute; left: 0; right: 0; z-index: 10; max-height: 20em; overflow-y: auto; background: #202020; border: 1px solid rgba(255,255,255,.15); border-radius: 0 0 6px 6px; box-shadow: 0 8px 20px rgba(0,0,0,.5); }
             #ForcedSubsConfigPage .fs-find-item { display: block; width: 100%; padding: .6em 1em; text-align: left; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
@@ -48,7 +56,17 @@
                     </div>
                 </div>
 
-                <form id="ForcedSubsConfigForm">
+                <div class="fs-tabs" role="tablist">
+                    <button type="button" class="fs-tab" role="tab" data-tab="account">Account</button>
+                    <button type="button" class="fs-tab" role="tab" data-tab="downloads">Downloads</button>
+                    <button type="button" class="fs-tab" role="tab" data-tab="matching">Matching</button>
+                    <button type="button" class="fs-tab" role="tab" data-tab="notifications">Notifications</button>
+                    <button type="button" class="fs-tab" role="tab" data-tab="results">Results</button>
+                    <button type="button" class="fs-tab" role="tab" data-tab="log">Log</button>
+                </div>
+
+                <form id="ForcedSubsConfigForm" novalidate>
+                    <div class="fs-panel" data-tab="account" role="tabpanel">
                     <div class="verticalSection">
                         <h2 class="sectionTitle">OpenSubtitles.com account</h2>
                         <div id="FsStatus" class="fs-status">Checking…</div>
@@ -74,6 +92,9 @@
                         </div>
                     </div>
 
+                    </div>
+
+                    <div class="fs-panel" data-tab="downloads" role="tabpanel">
                     <div class="verticalSection">
                         <h2 class="sectionTitle">What to download</h2>
                         <div class="inputContainer">
@@ -136,6 +157,9 @@
                         </div>
                     </div>
 
+                    </div>
+
+                    <div class="fs-panel" data-tab="notifications" role="tabpanel">
                     <div class="verticalSection">
                         <h2 class="sectionTitle">Discord notifications</h2>
                         <div id="FsDiscordStatus" class="fs-status" hidden></div>
@@ -168,6 +192,9 @@
                         </div>
                     </div>
 
+                    </div>
+
+                    <div class="fs-panel" data-tab="matching" role="tabpanel">
                     <div class="verticalSection">
                         <h2 class="sectionTitle">Matching</h2>
                         <div class="checkboxContainer checkboxContainer-withDescription">
@@ -195,10 +222,13 @@
                         </div>
                     </div>
 
+                    </div>
+
                     <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
                 </form>
 
-                <div class="verticalSection" style="margin-top:2em">
+                <div class="fs-panel" data-tab="results" role="tabpanel">
+                <div class="verticalSection">
                     <h2 class="sectionTitle">Search again</h2>
                     <div class="fieldDescription">Pick a show or movie to search OpenSubtitles for it again now, without waiting for the re-search period. Subtitles this plugin already downloaded are kept.</div>
                     <div class="fs-find">
@@ -229,7 +259,10 @@
                     <div id="ReportList" style="max-height:30em;overflow-y:auto;margin-top:1em"></div>
                 </div>
 
-                <div class="verticalSection" style="margin-top:2em">
+                </div>
+
+                <div class="fs-panel" data-tab="log" role="tabpanel">
+                <div class="verticalSection">
                     <h2 class="sectionTitle">Log</h2>
                     <div class="fieldDescription">What the plugin has done since Jellyfin last started. The full history is in Jellyfin's server log (Dashboard → Logs).</div>
                     <div class="fs-buttons">
@@ -237,6 +270,7 @@
                         <button is="emby-button" type="button" id="FsLogClear" class="raised emby-button"><span>Clear</span></button>
                     </div>
                     <div id="LogList" class="fs-log"></div>
+                </div>
                 </div>
             </div>
         </div>
@@ -249,6 +283,60 @@
                 var labels = { Downloaded: 'Downloaded', NotFound: 'None available', Error: 'Error' };
 
                 function $(sel) { return page.querySelector(sel); }
+
+                // Tabs. The settings tabs share one form and one Save button; Results and Log don't need it.
+                var settingsTabs = ['account', 'downloads', 'matching', 'notifications'];
+                var tabKey = 'ForcedSubtitles.tab';
+
+                function showTab(name) {
+                    if (!page.querySelector('.fs-tab[data-tab="' + name + '"]')) {
+                        name = 'account';
+                    }
+                    Array.prototype.forEach.call(page.querySelectorAll('.fs-tab'), function (t) {
+                        var on = t.getAttribute('data-tab') === name;
+                        t.classList.toggle('fs-tab-active', on);
+                        t.setAttribute('aria-selected', on ? 'true' : 'false');
+                    });
+                    Array.prototype.forEach.call(page.querySelectorAll('.fs-panel'), function (p) {
+                        p.classList.toggle('fs-panel-active', p.getAttribute('data-tab') === name);
+                    });
+                    $('#ForcedSubsConfigForm .button-submit').style.display = settingsTabs.indexOf(name) === -1 ? 'none' : '';
+                    try { localStorage.setItem(tabKey, name); } catch (e) { }
+                    return name;
+                }
+
+                page.querySelector('.fs-tabs').addEventListener('click', function (e) {
+                    var tab = e.target.closest('.fs-tab');
+                    if (!tab) {
+                        return;
+                    }
+                    var name = showTab(tab.getAttribute('data-tab'));
+                    // Fresh numbers each time these are opened, so there's no need to press Refresh.
+                    if (name === 'results') {
+                        loadReport();
+                        loadStatus();
+                    } else if (name === 'log') {
+                        loadLog();
+                    }
+                });
+
+                function savedTab() {
+                    try { return localStorage.getItem(tabKey) || 'account'; } catch (e) { return 'account'; }
+                }
+
+                // A small dot on the Account tab when the key or login needs attention, so it's seen from any tab.
+                function markAccountTab(needsAttention) {
+                    var tab = page.querySelector('.fs-tab[data-tab="account"]');
+                    var dot = tab.querySelector('.fs-tab-dot');
+                    if (needsAttention && !dot) {
+                        dot = document.createElement('span');
+                        dot.className = 'fs-tab-dot';
+                        dot.title = 'Needs attention';
+                        tab.appendChild(dot);
+                    } else if (!needsAttention && dot) {
+                        dot.remove();
+                    }
+                }
 
                 function esc(s) {
                     var d = document.createElement('div');
@@ -288,6 +376,7 @@
                             extra += '<br><span class="fs-ok">A check is running now.</span>';
                         }
                         $('#FsStatus').innerHTML = key + '<br>' + login + extra;
+                        markAccountTab(s.ApiKeySource === 'none' || s.LoginSource === 'none');
 
                         // Show the borrowed login as placeholders, so the fields don't look empty. The password
                         // itself never reaches the page, and blank fields keep using the OpenSubtitles plugin's login.
@@ -346,6 +435,7 @@
                 }
 
                 page.addEventListener('pageshow', function () {
+                    showTab(savedTab());
                     Dashboard.showLoadingMsg();
                     loadLogo();
                     ApiClient.getPluginConfiguration(pluginId).then(function (config) {

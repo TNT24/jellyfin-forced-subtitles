@@ -10,8 +10,8 @@ set -e
 cd "$(dirname "$0")"
 # Each Jellyfin line gets its own last version number (….12 / ….11) so a Jellyfin 12 server, which can
 # also install 10.11 builds, always picks the newer 12 build.
-BASE_VERSION=1.3.2
-CHANGELOG="New videos are checked a couple of minutes after Jellyfin adds them, including Sonarr/Radarr imports and real-time monitoring, not just after full library scans. New episodes and films where nothing was found are searched again daily for their first two weeks. New Search again box: pick a show, season or movie from a drop-down and search for it again straight away"
+BASE_VERSION=1.3.3
+CHANGELOG="The settings page is split into tabs: Account, Downloads, Matching, Notifications, Results and Log. It remembers the last tab, and the Account tab shows a dot when the login needs attention"
 
 KEY="${OPENSUBTITLES_API_KEY:-}"
 if [ -z "$KEY" ] && [ -f opensubtitles-api-key.txt ]; then
