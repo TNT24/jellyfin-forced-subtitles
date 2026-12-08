@@ -9,6 +9,22 @@
     "imageUrl": "https://raw.githubusercontent.com/TNT24/jellyfin-forced-subtitles/main/assets/logo.png",
     "versions": [
       {
+        "version": "1.3.2.12",
+        "changelog": "New videos are checked a couple of minutes after Jellyfin adds them, including Sonarr/Radarr imports and real-time monitoring, not just after full library scans. New episodes and films where nothing was found are searched again daily for their first two weeks. New Search again box: pick a show, season or movie from a drop-down and search for it again straight away",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/TNT24/jellyfin-forced-subtitles/releases/download/v1.3.2/ForcedSubtitles_1.3.2.12_jellyfin-12.zip",
+        "checksum": "cfb4b1da8e91d355e28b781cd361603d",
+        "timestamp": "2026-12-08T22:07:40Z"
+      },
+      {
+        "version": "1.3.2.11",
+        "changelog": "New videos are checked a couple of minutes after Jellyfin adds them, including Sonarr/Radarr imports and real-time monitoring, not just after full library scans. New episodes and films where nothing was found are searched again daily for their first two weeks. New Search again box: pick a show, season or movie from a drop-down and search for it again straight away",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/TNT24/jellyfin-forced-subtitles/releases/download/v1.3.2/ForcedSubtitles_1.3.2.11_jellyfin-10.11.zip",
+        "checksum": "45c70d881d3733643e7dd61e912dc84a",
+        "timestamp": "2026-12-08T22:07:40Z"
+      },
+      {
         "version": "1.3.1.12",
         "changelog": "Checks after a library scan are much quicker on network shares: files are only looked at when a subtitle is actually needed, instead of every video being checked on disk each time",
         "targetAbi": "12.0.0.0",
