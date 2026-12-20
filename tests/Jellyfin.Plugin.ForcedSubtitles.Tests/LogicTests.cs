@@ -412,3 +412,32 @@ public class DiscordMessageTests
         Assert.True(notifier.IsNewProblem("bad password", now.AddHours(32)));
     }
 }
+
+public class LoginHostTests
+{
+    [Theory]
+    [InlineData("vip-api.opensubtitles.com", "vip-api.opensubtitles.com")]
+    [InlineData("https://vip-api.opensubtitles.com/", "vip-api.opensubtitles.com")]
+    [InlineData("  API.OpenSubtitles.com  ", "api.opensubtitles.com")]
+    [InlineData("opensubtitles.com", "opensubtitles.com")]
+    public void OpenSubtitlesHostsAreUsed(string baseUrl, string expected)
+    {
+        Assert.Equal(expected, OpenSubtitlesClient.ResolveHost(baseUrl));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("evil.example.com")]
+    [InlineData("opensubtitles.com.evil.example")]
+    [InlineData("evilopensubtitles.com")]
+    [InlineData("http://api.opensubtitles.com")]
+    [InlineData("https://api.opensubtitles.com:8443")]
+    [InlineData("https://user@api.opensubtitles.com")]
+    [InlineData("https://api.opensubtitles.com/elsewhere")]
+    [InlineData("ftp://api.opensubtitles.com")]
+    public void OtherHostsKeepTheDefault(string? baseUrl)
+    {
+        Assert.Equal("api.opensubtitles.com", OpenSubtitlesClient.ResolveHost(baseUrl));
+    }
+}

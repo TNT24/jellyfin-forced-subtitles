@@ -266,6 +266,44 @@ public sealed class OpenSubtitlesClient : IDisposable
     }
 
     /// <summary>
+    /// The host to send requests to after logging in. OpenSubtitles may name another of its servers
+    /// (e.g. vip-api.opensubtitles.com); the API key and login token go there, so only https addresses on
+    /// opensubtitles.com are accepted. Anything else keeps the default host.
+    /// </summary>
+    /// <param name="baseUrl">The login response's base_url: a host name, or an https URL.</param>
+    /// <returns>A host name (no scheme or path).</returns>
+    internal static string ResolveHost(string? baseUrl) => NormalizedOrNull(baseUrl) ?? DefaultHost;
+
+    // The opensubtitles.com host a base_url names, or null if it isn't a plain https address on that domain.
+    private static string? NormalizedOrNull(string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl))
+        {
+            return null;
+        }
+
+        var text = baseUrl.Trim();
+        if (!text.Contains("://", StringComparison.Ordinal))
+        {
+            text = "https://" + text;
+        }
+
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps
+            || !uri.IsDefaultPort
+            || uri.UserInfo.Length > 0
+            || uri.AbsolutePath != "/"
+            || uri.Query.Length > 0
+            || uri.Fragment.Length > 0)
+        {
+            return null;
+        }
+
+        var host = uri.IdnHost.ToLowerInvariant();
+        return host == "opensubtitles.com" || host.EndsWith(".opensubtitles.com", StringComparison.Ordinal) ? host : null;
+    }
+
+    /// <summary>
     /// How long to wait after a 429: the server's Retry-After if it sent one (capped), else a short backoff.
     /// </summary>
     internal static TimeSpan GetRetryDelay(RetryConditionHeaderValue? retryAfter, int attempt, DateTimeOffset now)
@@ -428,7 +466,13 @@ public sealed class OpenSubtitlesClient : IDisposable
                 }
 
                 _token = login.Token;
-                _host = string.IsNullOrWhiteSpace(login.BaseUrl) ? DefaultHost : login.BaseUrl.Trim().TrimEnd('/');
+                var host = NormalizedOrNull(login.BaseUrl);
+                if (host is null && !string.IsNullOrWhiteSpace(login.BaseUrl))
+                {
+                    _logger.LogWarning("Ignoring OpenSubtitles base_url {BaseUrl}: not an https opensubtitles.com address", login.BaseUrl);
+                }
+
+                _host = host ?? DefaultHost;
                 _tokenOwner = owner;
                 _tokenExpires = DateTime.UtcNow + TokenLifetime;
                 _failedOwner = null;
