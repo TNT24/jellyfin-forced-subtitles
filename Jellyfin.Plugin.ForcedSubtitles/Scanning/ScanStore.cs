@@ -100,14 +100,34 @@ public sealed class ScanStore
     }
 
     /// <summary>Removes records whose item no longer exists.</summary>
-    /// <param name="exists">Returns whether an item id still exists.</param>
+    /// <param name="exists">Returns whether an item id still exists. Called without holding the store's lock.</param>
     /// <returns>How many records were removed.</returns>
     public int RemoveWhereMissing(Func<Guid, bool> exists)
+    {
+        List<Guid> ids;
+        lock (_lock)
+        {
+            ids = Load().Keys.ToList();
+        }
+
+        // Looking items up can be slow, so other callers aren't held up meanwhile.
+        var gone = ids.Where(id => !exists(id)).ToList();
+        lock (_lock)
+        {
+            var records = Load();
+            return gone.Count(records.Remove);
+        }
+    }
+
+    /// <summary>Removes every record whose item id isn't in a set.</summary>
+    /// <param name="keep">The ids to keep.</param>
+    /// <returns>How many records were removed.</returns>
+    public int RemoveAllExcept(IReadOnlySet<Guid> keep)
     {
         lock (_lock)
         {
             var records = Load();
-            var gone = records.Keys.Where(id => !exists(id)).ToList();
+            var gone = records.Keys.Where(id => !keep.Contains(id)).ToList();
             foreach (var id in gone)
             {
                 records.Remove(id);

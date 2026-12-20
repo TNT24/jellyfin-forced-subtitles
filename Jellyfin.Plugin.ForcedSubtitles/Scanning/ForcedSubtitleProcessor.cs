@@ -169,16 +169,21 @@ public sealed class ForcedSubtitleProcessor
                 return RunResult.NotRun;
             }
 
+            var videos = only ?? GetVideos(config);
             if (!newItemsOnly && only is null)
             {
-                var removed = _store.RemoveWhereMissing(id => _libraryManager.GetItemById(id) is not null);
+                // A run over every library and type has just listed every video Jellyfin has, so anything else
+                // is gone. Otherwise (or if the list is empty, which is more likely a hiccup than an empty server) each
+                // remembered video is looked up on its own.
+                var removed = CoversEverything(config) && videos.Count > 0
+                    ? _store.RemoveAllExcept(videos.Select(v => v.Id).ToHashSet())
+                    : _store.RemoveWhereMissing(id => _libraryManager.GetItemById(id) is not null);
                 if (removed > 0)
                 {
                     _activity.Info($"Forgot {removed} videos that are no longer in Jellyfin");
                 }
             }
 
-            var videos = only ?? GetVideos(config);
             if (only is not null)
             {
                 _activity.Info($"Searching again for {label} ({videos.Count} {(videos.Count == 1 ? "video" : "videos")})");
@@ -483,6 +488,11 @@ public sealed class ForcedSubtitleProcessor
             .ThenBy(v => (v as MediaBrowser.Controller.Entities.TV.Episode)?.IndexNumber ?? 0)
             .ToList();
     }
+
+    // Whether GetVideos lists every video file Jellyfin has: all libraries, movies and episodes.
+    private static bool CoversEverything(PluginConfiguration config)
+        => config.ScanMovies && config.ScanEpisodes
+            && !(config.LibraryIds ?? []).Any(s => Guid.TryParse(s, out var g) && !g.Equals(Guid.Empty));
 
     private List<Video> GetVideos(PluginConfiguration config)
     {
