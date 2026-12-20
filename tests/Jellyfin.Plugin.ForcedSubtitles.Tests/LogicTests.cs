@@ -441,3 +441,18 @@ public class LoginHostTests
         Assert.Equal("api.opensubtitles.com", OpenSubtitlesClient.ResolveHost(baseUrl));
     }
 }
+
+public class DiscordRetryAfterTests
+{
+    [Theory]
+    [InlineData(0, 0.5)]
+    [InlineData(-3, 0.5)]
+    [InlineData(2.5, 2.5)]
+    [InlineData(86400, 60)]
+    [InlineData(1e300, 60)]
+    [InlineData(double.NaN, 0.5)]
+    public void WaitIsClamped(double seconds, double expected)
+    {
+        Assert.Equal(System.TimeSpan.FromSeconds(expected), DiscordNotifier.ClampRetryAfter(seconds));
+    }
+}
