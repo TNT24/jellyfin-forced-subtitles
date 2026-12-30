@@ -10,8 +10,8 @@ set -e
 cd "$(dirname "$0")"
 # Each Jellyfin line gets its own last version number (….12 / ….11) so a Jellyfin 12 server, which can
 # also install 10.11 builds, always picks the newer 12 build.
-BASE_VERSION=1.3.3
-CHANGELOG="The settings page is split into tabs: Account, Downloads, Matching, Notifications, Results and Log. It remembers the last tab, and the Account tab shows a dot when the login needs attention"
+BASE_VERSION=1.3.4
+CHANGELOG="Security: your OpenSubtitles API key and login are only ever sent to opensubtitles.com. Discord can no longer make a scan wait longer than a minute. Removed videos are forgotten faster"
 
 KEY="${OPENSUBTITLES_API_KEY:-}"
 if [ -z "$KEY" ] && [ -f opensubtitles-api-key.txt ]; then
