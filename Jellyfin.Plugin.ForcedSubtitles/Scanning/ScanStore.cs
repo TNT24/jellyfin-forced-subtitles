@@ -54,6 +54,9 @@ public sealed class ScanRecord
     /// <summary>Gets or sets why the subtitle may not fit, from the last re-check of existing subtitles.</summary>
     public string? Warning { get; set; }
 
+    /// <summary>Gets or sets when a better subtitle was last looked for (UTC).</summary>
+    public DateTime? UpgradeChecked { get; set; }
+
     /// <summary>Gets or sets the deleted subtitle file, for <see cref="ScanStatus.Rejected"/>. Jellyfin may still list it.</summary>
     public string? RemovedPath { get; set; }
 
@@ -141,19 +144,17 @@ public sealed class ScanStore
         }
     }
 
-    /// <summary>Stores the outcome of re-checking an existing subtitle, unless its record has been replaced since.</summary>
+    /// <summary>Changes a record, unless it has been replaced since it was read.</summary>
     /// <param name="itemId">Item id.</param>
-    /// <param name="record">The record that was checked.</param>
-    /// <param name="warning">Why the subtitle may not fit, or null.</param>
-    /// <param name="matchReason">How it compares with the video, or null to keep what is known.</param>
-    public void SetWarning(Guid itemId, ScanRecord record, string? warning, string? matchReason)
+    /// <param name="record">The record from <see cref="Get"/>.</param>
+    /// <param name="change">Makes the change.</param>
+    public void Update(Guid itemId, ScanRecord record, Action<ScanRecord> change)
     {
         lock (_lock)
         {
             if (ReferenceEquals(Load().GetValueOrDefault(itemId), record))
             {
-                record.Warning = warning;
-                record.MatchReason = matchReason ?? record.MatchReason;
+                change(record);
             }
         }
     }

@@ -106,6 +106,30 @@ public sealed class SubtitleSaver
         return path;
     }
 
+    /// <summary>Replaces a subtitle this plugin saved, in the same folder. The old one is put back if that fails.</summary>
+    /// <param name="video">The video.</param>
+    /// <param name="oldPath">The subtitle to replace.</param>
+    /// <param name="content">SRT content.</param>
+    /// <param name="language">Three-letter language code.</param>
+    /// <param name="forced">Whether it is a forced subtitle.</param>
+    /// <param name="hearingImpaired">Whether it is SDH.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The path written.</returns>
+    public async Task<string> ReplaceAsync(Video video, string oldPath, Stream content, string language, bool forced, bool hearingImpaired, CancellationToken cancellationToken)
+    {
+        var old = await File.ReadAllBytesAsync(oldPath, cancellationToken).ConfigureAwait(false);
+        Delete(oldPath);
+        try
+        {
+            return await SaveAsync(video, Path.GetDirectoryName(oldPath)!, content, language, forced, hearingImpaired, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await File.WriteAllBytesAsync(oldPath, old, CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
     /// <summary>Deletes a subtitle this plugin saved. Does nothing if it is already gone.</summary>
     /// <param name="path">The path from <see cref="SaveAsync"/>.</param>
     public void Delete(string path)

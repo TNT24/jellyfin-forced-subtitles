@@ -103,12 +103,13 @@ Jellyfin picks the build that matches your server version, and new releases appe
 | Check new videos as soon as they're added | On | Check videos a couple of minutes after Jellyfin adds them, in the background: after a library scan, real-time monitoring or a Sonarr/Radarr import. |
 | Require hash match | Off | Only accept subtitles made for your exact file. |
 | When there is no exact match | Balanced | **Balanced** needs the same source, release group or frame rate. **Strict** needs the same source or release group. Both skip a different source, cut or playback speed. **Loose** takes the best available, even if it may not line up. |
+| Replace subtitles of recent videos | On | For videos added or released in the last two weeks, keep looking daily for a subtitle made for the exact file and swap it in. Uses one download each, after videos with no subtitle have had theirs. Subtitle files you have edited are left alone. |
 | Skip machine translations | On | Ignore AI or machine-translated subtitles. |
 | Re-search after (days) | 14 | How long to wait before searching again for a video where nothing was found. Videos added or released in the last two weeks are searched again daily. |
 | Max downloads per run | 20 | Stops each run at this many downloads. Keep it at or below your daily allowance. |
 
 The **Results** panel lists what was found, what was downloaded and what wasn't available, with **Run now**,
-**Refresh** and **Forget history** buttons. The account box at the top also shows when the daily download limit is
+**Refresh** and **Forget history** buttons. Narrow the list by name or by result, such as **May not fit**. The account box at the top also shows when the daily download limit is
 used up and when it renews.
 
 **Search again** searches OpenSubtitles for one show, season or movie straight away, without waiting for the

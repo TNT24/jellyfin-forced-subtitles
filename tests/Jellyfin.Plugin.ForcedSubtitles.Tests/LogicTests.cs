@@ -201,6 +201,50 @@ public class RankerTests
     }
 }
 
+public class UpgradeTests
+{
+    private static readonly System.DateTime Now = new(2026, 10, 11, 12, 0, 0, System.DateTimeKind.Utc);
+
+    private static bool Due(double hoursAgo, bool recent = true, string? reason = "same source", bool enabled = true, ScanStatus status = ScanStatus.Downloaded, double? checkedHoursAgo = null)
+        => ForcedSubtitleProcessor.ShouldUpgrade(
+            new ScanRecord { Status = status, SavedPath = "a.srt", MatchReason = reason, LastChecked = Now.AddHours(-hoursAgo), UpgradeChecked = checkedHoursAgo is double h ? Now.AddHours(-h) : null },
+            new PluginConfiguration { UpgradeRecent = enabled },
+            Now,
+            recent);
+
+    [Fact]
+    public void LooksDaily_ForRecentInexactDownloads()
+    {
+        Assert.True(Due(24));
+        Assert.True(Due(24, reason: null));
+        Assert.True(Due(100, checkedHoursAgo: 23.9));
+        Assert.False(Due(2));
+        Assert.False(Due(100, checkedHoursAgo: 2));
+        Assert.False(Due(24, recent: false));
+        Assert.False(Due(24, reason: SubtitleRanker.ExactMatch));
+        Assert.False(Due(24, enabled: false));
+        Assert.False(Due(24, status: ScanStatus.NotFound));
+        Assert.False(ForcedSubtitleProcessor.ShouldUpgrade(null, new PluginConfiguration(), Now, true));
+    }
+}
+
+public class ReportFilterTests
+{
+    [Theory]
+    [InlineData(null, null, "Alien,Heat,Jaws")]
+    [InlineData("", " HEA ", "Heat")]
+    [InlineData("flagged", null, "Alien")]
+    [InlineData("downloaded", null, "Heat")]
+    [InlineData("NotFound", "alien", "")]
+    public void Filters(string? filter, string? term, string expected)
+    {
+        KeyValuePair<Guid, ScanRecord> R(string name, ScanStatus status, string? warning = null)
+            => new(Guid.NewGuid(), new ScanRecord { Name = name, Status = status, Warning = warning });
+        var all = new[] { R("Alien", ScanStatus.AlreadyHas, "too long"), R("Heat", ScanStatus.Downloaded), R("Jaws", ScanStatus.NotFound), R("Up", ScanStatus.AlreadyHas) };
+        Assert.Equal(expected, string.Join(',', Jellyfin.Plugin.ForcedSubtitles.Api.ForcedSubtitlesController.Filter(all, filter, term).Select(x => x.Value.Name)));
+    }
+}
+
 public class TrackSourceTests
 {
     private static MediaBrowser.Model.Entities.MediaStream Stream(MediaBrowser.Model.Entities.MediaStreamType type, string codec, string? profile = null, int? height = null, bool external = false)

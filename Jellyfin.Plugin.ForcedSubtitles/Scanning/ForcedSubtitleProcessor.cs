@@ -207,7 +207,11 @@ public sealed class ForcedSubtitleProcessor
                     looked++;
                     if (record is not null)
                     {
-                        _store.SetWarning(video.Id, record, warning, reason);
+                        _store.Update(video.Id, record, r =>
+                        {
+                            r.Warning = warning;
+                            r.MatchReason = reason ?? r.MatchReason;
+                        });
                     }
 
                     if (warning is not null)
@@ -240,18 +244,161 @@ public sealed class ForcedSubtitleProcessor
         }
 
         // Look it up again for its frame rate and whether it matches the file exactly. Searches are free.
-        var release = ScanStore.GetRelease(record);
-        var forced = record.Detail?.StartsWith("Forced", StringComparison.Ordinal) == true;
-        var query = _inspector.BuildQuery(video, language, forced ? ForeignPartsFilter.Only : ForeignPartsFilter.Exclude);
+        var query = _inspector.BuildQuery(video, language, IsForcedDownload(record) ? ForeignPartsFilter.Only : ForeignPartsFilter.Exclude);
         var results = query is null ? [] : await _client.SearchAsync(query, CancellationToken.None).ConfigureAwait(false);
-        var found = record.FileId is int id
-            ? results.FirstOrDefault(r => r.Attributes.Files.Any(f => f.FileId == id))
-            : results.Where(r => release is not null && string.Equals(r.Attributes.Release, release, StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(r => r.Attributes.MovieHashMatch == true)
-                .FirstOrDefault();
 
         // No longer listed: its release name still says something.
-        return SubtitleRanker.Check(found?.Attributes ?? new SubtitleAttributes { Release = release }, _inspector.GetDetails(video));
+        var attributes = FindDownloaded(results, record)?.Attributes ?? new SubtitleAttributes { Release = ScanStore.GetRelease(record) };
+        return SubtitleRanker.Check(attributes, _inspector.GetDetails(video));
+    }
+
+    private static bool IsForcedDownload(ScanRecord record) => record.Detail?.StartsWith("Forced", StringComparison.Ordinal) == true;
+
+    // The subtitle a record is about, found by release name if it is from before file ids were remembered.
+    private static SubtitleEntry? FindDownloaded(IReadOnlyList<SubtitleEntry> results, ScanRecord record)
+    {
+        if (record.FileId is int id)
+        {
+            return results.FirstOrDefault(r => r.Attributes.Files.Any(f => f.FileId == id));
+        }
+
+        var release = ScanStore.GetRelease(record);
+        return results
+            .Where(r => release is not null && string.Equals(r.Attributes.Release, release, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(r => r.Attributes.MovieHashMatch == true)
+            .FirstOrDefault();
+    }
+
+    /// <summary>Works out whether to look for a subtitle made for the exact file, to replace a downloaded one.</summary>
+    /// <param name="record">The last result for the video.</param>
+    /// <param name="config">Settings.</param>
+    /// <param name="now">Current time (UTC).</param>
+    /// <param name="isRecent">The video was added or released recently (see <see cref="IsRecent"/>).</param>
+    /// <returns>True to look.</returns>
+    internal static bool ShouldUpgrade(ScanRecord? record, PluginConfiguration config, DateTime now, bool isRecent)
+        => config.UpgradeRecent
+            && isRecent
+            && record is { Status: ScanStatus.Downloaded, SavedPath: not null }
+            && record.MatchReason != SubtitleRanker.ExactMatch
+            && (record.UpgradeChecked ?? record.LastChecked) <= now - RecentRecheckAfter + Slack;
+
+    /// <summary>
+    /// Replaces the subtitles of recent videos where one made for the exact file has turned up since.
+    /// </summary>
+    /// <returns>How many were replaced.</returns>
+    private async Task<int> UpgradeRecentAsync(IReadOnlyList<Video> videos, PluginConfiguration config, int maxDownloads, List<DownloadedSubtitle> downloaded, CancellationToken cancellationToken)
+    {
+        var language = string.IsNullOrWhiteSpace(config.ForcedLanguage) ? "eng" : config.ForcedLanguage.Trim();
+        int replaced = 0, used = 0;
+        foreach (var video in videos)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (used >= maxDownloads || _client.DownloadsBlockedUntil is not null)
+            {
+                break;
+            }
+
+            var now = DateTime.UtcNow;
+            var record = _store.Get(video.Id);
+            if (!ShouldUpgrade(record, config, now, IsRecent(video.DateCreated, video.PremiereDate, now)))
+            {
+                continue;
+            }
+
+            try
+            {
+                // Leave it alone if it is gone, or was changed after we saved it: someone may have fixed its timing.
+                var oldPath = record!.SavedPath!;
+                if (!File.Exists(oldPath) || !File.Exists(video.Path) || File.GetLastWriteTimeUtc(oldPath) > record.LastChecked.AddMinutes(10))
+                {
+                    continue;
+                }
+
+                var forced = IsForcedDownload(record);
+                var query = _inspector.BuildQuery(video, language, forced ? ForeignPartsFilter.Only : ForeignPartsFilter.Exclude);
+                if (query is null)
+                {
+                    continue;
+                }
+
+                var results = await _client.SearchAsync(query, cancellationToken).ConfigureAwait(false);
+                var alreadyExact = FindDownloaded(results, record)?.Attributes.MovieHashMatch == true;
+                _store.Update(video.Id, record, r =>
+                {
+                    r.UpgradeChecked = now;
+                    r.MatchReason = alreadyExact ? SubtitleRanker.ExactMatch : r.MatchReason;
+                });
+                if (alreadyExact)
+                {
+                    continue;
+                }
+
+                var best = SubtitleRanker.PickBest(
+                    results,
+                    query.Language,
+                    forced,
+                    _inspector.GetDetails(video),
+                    config,
+                    requireHash: true,
+                    new RejectedSubtitles(record.RejectedFileIds, record.RejectedReleases));
+                if (best is null)
+                {
+                    continue;
+                }
+
+                used++;
+                var (content, remaining) = await _client.DownloadAsync(best.File.FileId, cancellationToken).ConfigureAwait(false);
+                using var copy = new MemoryStream();
+                await using (content.ConfigureAwait(false))
+                {
+                    await content.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (SubtitleTiming.RunsPastEnd(copy.ToArray(), GetRuntime(video)))
+                {
+                    _store.Update(video.Id, record, r => r.RejectedFileIds = [.. r.RejectedFileIds, best.File.FileId]);
+                    continue;
+                }
+
+                // Marked as wrong in the meantime: the search that started takes it from here.
+                if (!ReferenceEquals(_store.Get(video.Id), record))
+                {
+                    continue;
+                }
+
+                copy.Position = 0;
+                var path = await _saver.ReplaceAsync(
+                    video,
+                    oldPath,
+                    copy,
+                    _inspector.ToThreeLetter(query.Language),
+                    forced,
+                    best.Entry.Attributes.HearingImpaired,
+                    cancellationToken).ConfigureAwait(false);
+
+                var updated = Record(video, ScanStatus.Downloaded, (forced ? "Forced: " : "Full: ") + best.Entry.Attributes.Release);
+                updated.SavedPath = path;
+                updated.FileId = best.File.FileId;
+                updated.MatchReason = best.Reason;
+                _store.Set(video.Id, updated);
+                _store.Save();
+                QueueRefresh(video);
+                replaced++;
+                downloaded.Add(new DownloadedSubtitle(video.Id, updated.Name, forced, language, true, remaining));
+                _activity.Info($"Replaced the subtitle for {updated.Name} with one made for this exact file ({best.Entry.Attributes.Release})");
+            }
+            catch (DownloadQuotaExceededException ex)
+            {
+                _activity.Warning(ex.Message);
+                break;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _activity.Error("Could not look for a better subtitle for " + video.Name, ex);
+            }
+        }
+
+        return replaced;
     }
 
     private static TimeSpan? GetRuntime(Video video) => video.RunTimeTicks is long ticks ? TimeSpan.FromTicks(ticks) : null;
@@ -400,6 +547,11 @@ public sealed class ForcedSubtitleProcessor
                 }
             }
 
+            // Last, so better subtitles never use up downloads that videos without any need.
+            var replaced = newItemsOnly || only is not null
+                ? 0
+                : await UpgradeRecentAsync(videos, config, Math.Max(1, config.MaxDownloadsPerRun) - downloads - unfit, downloaded, cancellationToken).ConfigureAwait(false);
+
             _store.Save();
             progress.Report(100);
 
@@ -411,7 +563,7 @@ public sealed class ForcedSubtitleProcessor
             }
             else if (!newItemsOnly || searched > 0)
             {
-                _activity.Info($"{(newItemsOnly ? "New videos checked" : "Done")}: {downloads} downloaded, {notFound} with none available, {errors} failed");
+                _activity.Info($"{(newItemsOnly ? "New videos checked" : "Done")}: {downloads} downloaded, {notFound} with none available, {errors} failed" + (replaced > 0 ? $", {replaced} replaced with an exact match" : string.Empty));
             }
 
             await _notifier.DownloadsAsync(downloaded, cancellationToken).ConfigureAwait(false);

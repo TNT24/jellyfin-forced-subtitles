@@ -46,6 +46,11 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets how sure the plugin must be of a subtitle that isn't an exact file-hash match.</summary>
     public MatchStrictness MatchStrictness { get; set; } = MatchStrictness.Balanced;
 
+    /// <summary>
+    /// Gets or sets a value indicating whether subtitles for recent videos are replaced when one made for the exact file turns up.
+    /// </summary>
+    public bool UpgradeRecent { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether AI or machine translated subtitles are skipped.</summary>
     public bool SkipMachineTranslated { get; set; } = true;
 

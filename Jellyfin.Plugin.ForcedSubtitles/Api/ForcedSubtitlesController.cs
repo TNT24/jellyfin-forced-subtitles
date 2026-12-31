@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -45,19 +46,23 @@ public class ForcedSubtitlesController : ControllerBase
     }
 
     /// <summary>Gets counts per status and the most recent non-trivial results.</summary>
+    /// <param name="filter">"flagged", a <see cref="ScanStatus"/> name, or empty for everything of interest.</param>
+    /// <param name="term">Part of the name, or empty.</param>
     /// <returns>The report.</returns>
     [HttpGet("Report")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult<object> GetReport()
+    public ActionResult<object> GetReport([FromQuery] string? filter = null, [FromQuery] string? term = null)
     {
         var all = _store.Snapshot();
+        var matching = Filter(all, filter, term);
         return new
         {
             Counts = all.GroupBy(r => r.Value.Status.ToString()).ToDictionary(g => g.Key, g => g.Count()),
+            Total = matching.Count,
+
             // Downloads get their own share, so daily "none available" results don't push them (and their
             // "Wrong subtitle" button) off the list.
-            Recent = all
-                .Where(r => r.Value.Status != ScanStatus.AlreadyHas || r.Value.Warning is not null)
+            Recent = matching
                 .GroupBy(r => r.Value.Warning is not null ? 0 : r.Value.Status == ScanStatus.Downloaded ? 1 : 2)
                 .SelectMany(g => g.OrderByDescending(r => r.Value.LastChecked).Take(200))
                 .OrderByDescending(r => r.Value.Warning is not null)
@@ -74,6 +79,24 @@ public class ForcedSubtitlesController : ControllerBase
                     r.Value.LastChecked
                 })
         };
+    }
+
+    /// <summary>Picks the results to list.</summary>
+    /// <param name="all">All records.</param>
+    /// <param name="filter">"flagged", a status name, or empty for everything except videos that needed nothing.</param>
+    /// <param name="term">Part of the name, or empty.</param>
+    /// <returns>The matching records.</returns>
+    internal static List<KeyValuePair<Guid, ScanRecord>> Filter(IEnumerable<KeyValuePair<Guid, ScanRecord>> all, string? filter, string? term)
+    {
+        var flagged = string.Equals(filter, "flagged", StringComparison.OrdinalIgnoreCase);
+        ScanStatus? status = Enum.TryParse<ScanStatus>(filter, true, out var parsed) ? parsed : null;
+        var text = term?.Trim() ?? string.Empty;
+        return all
+            .Where(r => flagged ? r.Value.Warning is not null
+                : status is not null ? r.Value.Status == status
+                : r.Value.Status != ScanStatus.AlreadyHas || r.Value.Warning is not null)
+            .Where(r => text.Length == 0 || r.Value.Name.Contains(text, StringComparison.OrdinalIgnoreCase))
+            .ToList();
     }
 
     /// <summary>

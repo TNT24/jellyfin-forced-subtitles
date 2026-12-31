@@ -214,6 +214,13 @@
                             </select>
                             <div class="fieldDescription">Balanced and Strict also skip subtitles made for a different source (such as BluRay or WEB), cut (such as Extended) or playback speed. This works best when file names keep the release details, for example "Film (2001) Bluray-1080p".</div>
                         </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label class="emby-checkbox-label">
+                                <input id="UpgradeRecent" type="checkbox" is="emby-checkbox" />
+                                <span>Replace subtitles of recent videos when an exact match turns up</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">For videos added or released in the last two weeks, the daily run keeps looking for a subtitle made for your exact file. Each replacement uses one download, after videos with no subtitle have had theirs.</div>
+                        </div>
                         <div class="checkboxContainer">
                             <label class="emby-checkbox-label">
                                 <input id="SkipMachineTranslated" type="checkbox" is="emby-checkbox" />
@@ -267,6 +274,22 @@
                         <button is="emby-button" type="button" id="FsRefresh" class="raised emby-button"><span>Refresh</span></button>
                         <button is="emby-button" type="button" id="ResetHistory" class="raised emby-button"><span>Forget history</span></button>
                     </div>
+                    <div class="inputContainer" style="margin:1em 0 0">
+                        <label class="inputLabel inputLabelUnfocused" for="FsReportTerm">Filter by name</label>
+                        <input id="FsReportTerm" type="text" is="emby-input" autocomplete="off" />
+                    </div>
+                    <div class="selectContainer" style="margin:1em 0 0">
+                        <label class="selectLabel" for="FsReportFilter">Show</label>
+                        <select is="emby-select" id="FsReportFilter" class="emby-select-withcolor emby-select">
+                            <option value="">Everything</option>
+                            <option value="flagged">May not fit</option>
+                            <option value="Downloaded">Downloaded</option>
+                            <option value="NotFound">None available</option>
+                            <option value="Rejected">Marked wrong</option>
+                            <option value="Error">Errors</option>
+                        </select>
+                    </div>
+                    <div id="ReportShown" class="fieldDescription" style="margin-top:.5em"></div>
                     <div id="ReportList" style="max-height:30em;overflow-y:auto;margin-top:1em"></div>
                 </div>
 
@@ -290,7 +313,7 @@
                 var pluginId = '5c6b4d1e-9f3a-4b8e-a2d7-0f1e6c3b9a47';
                 var page = document.querySelector('#ForcedSubsConfigPage');
                 var textFields = ['ApiKey', 'Username', 'Password', 'ForcedLanguage', 'RecheckAfterDays', 'MaxDownloadsPerRun', 'SaveLocation', 'MatchStrictness', 'DiscordWebhookUrl', 'PublicServerUrl'];
-                var boolFields = ['DownloadFullWhenAudioForeign', 'ScanMovies', 'ScanEpisodes', 'CheckOnLibraryScan', 'RequireHashMatch', 'SkipMachineTranslated', 'NotifyDownloads', 'NotifyProblems'];
+                var boolFields = ['DownloadFullWhenAudioForeign', 'ScanMovies', 'ScanEpisodes', 'CheckOnLibraryScan', 'RequireHashMatch', 'UpgradeRecent', 'SkipMachineTranslated', 'NotifyDownloads', 'NotifyProblems'];
                 var labels = { Downloaded: 'Downloaded', NotFound: 'None available', Error: 'Error', AlreadyHas: 'Already had', Rejected: 'Marked wrong' };
 
                 function $(sel) { return page.querySelector(sel); }
@@ -425,8 +448,20 @@
                     });
                 }
 
+                var reportSeq = 0;
+
                 function loadReport() {
-                    return ApiClient.getJSON(ApiClient.getUrl('ForcedSubtitles/Report')).then(function (r) {
+                    var seq = ++reportSeq;
+                    var query = { filter: $('#FsReportFilter').value, term: $('#FsReportTerm').value.trim() };
+                    return ApiClient.getJSON(ApiClient.getUrl('ForcedSubtitles/Report', query)).then(function (r) {
+                        // Ignore answers to older keystrokes that arrive late.
+                        if (seq !== reportSeq) {
+                            return;
+                        }
+                        var shown = (r.Recent || []).length;
+                        $('#ReportShown').textContent = r.Total === 0
+                            ? (query.filter || query.term ? 'Nothing matches.' : '')
+                            : shown < r.Total ? 'Showing the latest ' + shown + ' of ' + r.Total + '. Filter by name to find older ones.' : 'Showing ' + shown + '.';
                         var c = r.Counts || {};
                         $('#ReportCounts').textContent =
                             'Already had subtitles: ' + (c.AlreadyHas || 0) +
@@ -536,6 +571,13 @@
                     }, function () {
                         Dashboard.alert('Could not start the re-check. See the Log tab.');
                     }).finally(loadLog);
+                });
+
+                var reportTimer = null;
+                $('#FsReportFilter').addEventListener('change', loadReport);
+                $('#FsReportTerm').addEventListener('input', function () {
+                    clearTimeout(reportTimer);
+                    reportTimer = setTimeout(loadReport, 250);
                 });
 
                 $('#FsRefresh').addEventListener('click', function () {

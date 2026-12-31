@@ -58,6 +58,9 @@ public sealed record RejectedSubtitles(IReadOnlyCollection<int> FileIds, IReadOn
 /// </summary>
 public static class SubtitleRanker
 {
+    /// <summary>The reason given for a subtitle made for the exact file.</summary>
+    public const string ExactMatch = "hash match";
+
     private enum Fit
     {
         Unknown,
@@ -281,7 +284,7 @@ public static class SubtitleRanker
         {
             if (Hash)
             {
-                return "hash match";
+                return ExactMatch;
             }
 
             var parts = new List<string>();
