@@ -7,7 +7,7 @@ namespace Jellyfin.Plugin.ForcedSubtitles.OpenSubtitles;
 
 /// <summary>
 /// The OpenSubtitles file hash: file size plus the 64-bit little-endian word sums of the first and last 64 KiB.
-/// A hash match means the subtitle was timed against this exact release.
+/// A hash match means someone uploaded the subtitle for this exact file.
 /// </summary>
 public static class MovieHash
 {

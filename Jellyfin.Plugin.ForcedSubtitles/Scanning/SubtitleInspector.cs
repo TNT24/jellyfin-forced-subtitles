@@ -49,8 +49,9 @@ public sealed class SubtitleInspector
     /// <summary>Works out which subtitles a video already has in <paramref name="language"/>.</summary>
     /// <param name="video">The video.</param>
     /// <param name="language">Target language (any form Jellyfin understands, e.g. "eng").</param>
+    /// <param name="ignorePath">A subtitle file that was just deleted, which Jellyfin may still list.</param>
     /// <returns>The current subtitle state.</returns>
-    public SubtitleState Inspect(Video video, string language)
+    public SubtitleState Inspect(Video video, string language, string? ignorePath = null)
     {
         var aliases = _aliases.GetOrAdd(language, GetAliases);
         var streams = _mediaSourceManager.GetMediaStreams(video.Id);
@@ -58,7 +59,8 @@ public sealed class SubtitleInspector
         bool hasForced = false, hasFull = false;
         foreach (var s in streams.Where(s => s.Type == MediaStreamType.Subtitle))
         {
-            if (!Matches(s.Language, aliases))
+            if (!Matches(s.Language, aliases)
+                || (ignorePath is not null && string.Equals(s.Path, ignorePath, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }
@@ -85,6 +87,114 @@ public sealed class SubtitleInspector
         return new SubtitleState(hasForced, hasFull, audioLang, audioUnknown || Matches(audioLang, aliases), audio is not null);
     }
 
+    /// <summary>
+    /// Finds the movie or episode a video belongs to. That is the video itself, except for the extra versions of
+    /// a film (e.g. "Film - Extended.mkv"), which Jellyfin keeps as separate items without ids of their own.
+    /// </summary>
+    /// <param name="video">The video.</param>
+    /// <returns>The main version, or the video itself.</returns>
+    public Video GetMainVersion(Video video)
+    {
+        // PrimaryVersionId is text in Jellyfin 10.11 and a Guid in 12.
+        foreach (var candidate in new[] { Convert.ToString(video.PrimaryVersionId, CultureInfo.InvariantCulture), video.OwnerId.ToString() })
+        {
+            if (Guid.TryParse(candidate, out var id) && !id.Equals(Guid.Empty) && !id.Equals(video.Id)
+                && _libraryManager.GetItemById(id) is Video main and (Episode or MediaBrowser.Controller.Entities.Movies.Movie))
+            {
+                return main;
+            }
+        }
+
+        return video;
+    }
+
+    /// <summary>Adds the other versions of each video (e.g. an extended cut kept in the same folder).</summary>
+    /// <param name="videos">Videos.</param>
+    /// <returns>The videos and their other versions, each once.</returns>
+    public List<Video> WithOtherVersions(IReadOnlyList<Video> videos)
+    {
+#if !JELLYFIN_10_11
+        // Asked once for all videos, as each video's versions are a database query in Jellyfin 12.
+        var haveVersions = _libraryManager.GetItemIdsWithAlternateVersions(videos.Select(v => v.Id).ToList());
+#endif
+        var all = new List<Video>(videos.Count);
+        foreach (var video in videos)
+        {
+            all.Add(video);
+#if JELLYFIN_10_11
+            all.AddRange(video.GetLocalAlternateVersionIds().Select(id => _libraryManager.GetItemById(id)).OfType<Video>());
+            all.AddRange(video.GetLinkedAlternateVersions());
+#else
+            if (haveVersions.Contains(video.Id))
+            {
+                all.AddRange(_libraryManager.GetLocalAlternateVersionIds(video).Select(id => _libraryManager.GetItemById(id)).OfType<Video>());
+                all.AddRange(_libraryManager.GetLinkedAlternateVersions(video));
+            }
+#endif
+        }
+
+        return all
+            .Where(v => v.VideoType == VideoType.VideoFile && !string.IsNullOrEmpty(v.Path))
+            .DistinctBy(v => v.Id)
+            .ToList();
+    }
+
+    /// <summary>Gathers what subtitles are compared with.</summary>
+    /// <param name="video">The video.</param>
+    /// <returns>Its file name, title, year and frame rate.</returns>
+    public VideoDetails GetDetails(Video video)
+    {
+        var main = GetMainVersion(video);
+        var streams = _mediaSourceManager.GetMediaStreams(video.Id);
+        var stream = streams.FirstOrDefault(s => s.Type == MediaStreamType.Video);
+        IReadOnlyList<string?> titles = main is Episode episode
+            ? [episode.SeriesName, episode.Name]
+            : [main.Name, main.OriginalTitle];
+        return new VideoDetails(video.Path, titles, main.ProductionYear, stream?.ReferenceFrameRate, GuessSource(streams));
+    }
+
+    /// <summary>Lists the subtitle files a video has in a language.</summary>
+    /// <param name="video">The video.</param>
+    /// <param name="language">The language.</param>
+    /// <returns>Paths of .srt files.</returns>
+    public List<string> GetSubtitleFiles(Video video, string language)
+    {
+        var aliases = _aliases.GetOrAdd(language, GetAliases);
+        return _mediaSourceManager.GetMediaStreams(video.Id)
+            .Where(s => s.Type == MediaStreamType.Subtitle && s.IsExternal && Matches(s.Language, aliases))
+            .Select(s => s.Path)
+            .Where(p => p is not null && p.EndsWith(".srt", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Works out a video's source from its tracks. Resolution alone doesn't tell: 1080p can be BluRay, streaming or TV.
+    /// </summary>
+    /// <param name="streams">The video's tracks.</param>
+    /// <returns>The likely source.</returns>
+    internal static TrackSource GuessSource(IReadOnlyList<MediaStream> streams)
+    {
+        var own = streams.Where(s => !s.IsExternal).ToList();
+        var height = own.FirstOrDefault(s => s.Type == MediaStreamType.Video)?.Height ?? 0;
+        static bool Has(string? text, string part) => text?.Contains(part, StringComparison.OrdinalIgnoreCase) == true;
+
+        // Widescreen films are cropped, so 720p can be as little as 520 lines high; the disc formats decide.
+        if (own.Any(s => (s.Type == MediaStreamType.Subtitle && Has(s.Codec, "pgs"))
+            || (s.Type == MediaStreamType.Audio && (Has(s.Codec, "truehd") || (Has(s.Codec, "dts") && Has(s.Profile, "HD"))))))
+        {
+            return TrackSource.BluRay;
+        }
+
+        if (height is > 0 and <= 576 && own.Any(s => s.Type == MediaStreamType.Subtitle && (Has(s.Codec, "dvdsub") || Has(s.Codec, "dvd_sub"))))
+        {
+            return TrackSource.Dvd;
+        }
+
+        return own.Any(s => s.Type == MediaStreamType.Audio && (Has(s.Codec, "eac3") || Has(s.Codec, "e-ac-3")))
+            ? TrackSource.ProbablyWeb
+            : TrackSource.Unknown;
+    }
+
     /// <summary>Builds an OpenSubtitles search for a video.</summary>
     /// <param name="video">Movie or episode.</param>
     /// <param name="language">Target language.</param>
@@ -97,10 +207,10 @@ public sealed class SubtitleInspector
             Language = ToOpenSubtitlesLanguage(language),
             ForeignParts = foreignParts,
             MovieHash = MovieHash.TryCompute(video.Path),
-            Year = video.ProductionYear,
+            Year = GetMainVersion(video).ProductionYear,
         };
 
-        switch (video)
+        switch (GetMainVersion(video))
         {
             case Episode episode:
                 query.IsEpisode = true;

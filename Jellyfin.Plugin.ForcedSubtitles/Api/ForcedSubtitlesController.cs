@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -53,16 +54,23 @@ public class ForcedSubtitlesController : ControllerBase
         return new
         {
             Counts = all.GroupBy(r => r.Value.Status.ToString()).ToDictionary(g => g.Key, g => g.Count()),
+            // Downloads get their own share, so daily "none available" results don't push them (and their
+            // "Wrong subtitle" button) off the list.
             Recent = all
-                .Where(r => r.Value.Status != ScanStatus.AlreadyHas)
-                .OrderByDescending(r => r.Value.LastChecked)
-                .Take(200)
+                .Where(r => r.Value.Status != ScanStatus.AlreadyHas || r.Value.Warning is not null)
+                .GroupBy(r => r.Value.Warning is not null ? 0 : r.Value.Status == ScanStatus.Downloaded ? 1 : 2)
+                .SelectMany(g => g.OrderByDescending(r => r.Value.LastChecked).Take(200))
+                .OrderByDescending(r => r.Value.Warning is not null)
+                .ThenByDescending(r => r.Value.LastChecked)
                 .Select(r => new
                 {
                     ItemId = r.Key,
                     r.Value.Name,
                     Status = r.Value.Status.ToString(),
                     r.Value.Detail,
+                    r.Value.MatchReason,
+                    r.Value.Warning,
+                    CanReject = r.Value.Status == ScanStatus.Downloaded && r.Value.SavedPath is not null,
                     r.Value.LastChecked
                 })
         };
@@ -280,6 +288,67 @@ public class ForcedSubtitlesController : ControllerBase
             Started = true,
             Message = $"Searching again for {label} ({videos.Count} {(videos.Count == 1 ? "video" : "videos")}).{queued} Results appear below and in the log.",
         };
+    }
+
+    /// <summary>
+    /// Deletes the subtitle this plugin downloaded for a video, remembers not to use it again, and looks for another.
+    /// </summary>
+    /// <param name="libraryManager">Library manager.</param>
+    /// <param name="itemId">The movie or episode.</param>
+    /// <returns>Whether it was removed, and a message for the user.</returns>
+    [HttpPost("Reject")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult<object> Reject([FromServices] ILibraryManager libraryManager, [FromQuery] Guid itemId)
+    {
+        if (libraryManager.GetItemById(itemId) is not Video video)
+        {
+            return new { Ok = false, Message = "That item isn't in Jellyfin any more." };
+        }
+
+        try
+        {
+            if (!_processor.RejectSubtitle(video))
+            {
+                return new { Ok = false, Message = "There is no subtitle from this plugin to remove for that video." };
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _activity.Error("Could not delete the subtitle for " + video.Name, ex);
+            return new { Ok = false, Message = "Could not delete the subtitle: " + ex.Message };
+        }
+
+        if (_client.DownloadsBlockedUntil is DateTime until)
+        {
+            return new
+            {
+                Ok = true,
+                Message = $"Subtitle removed. The daily download limit is used up until {ForcedSubtitleProcessor.FormatUtc(until)}; the next run after that looks for another.",
+            };
+        }
+
+        _processor.ResearchInBackground(video.Name, [video]);
+        return new { Ok = true, Message = "Subtitle removed. Looking for another one now; press Refresh in a minute to see the result." };
+    }
+
+    /// <summary>Checks existing subtitles against the current matching rules, in the background. Changes no files.</summary>
+    /// <returns>Whether it started, and a message for the user.</returns>
+    [HttpPost("Recheck")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult<object> Recheck()
+    {
+        if (!_client.IsConfigured)
+        {
+            return new { Started = false, Message = "No OpenSubtitles API key. Enter one under Advanced, then save." };
+        }
+
+        if (_processor.IsRunning)
+        {
+            return new { Started = false, Message = "A check is already running. Try again when it finishes." };
+        }
+
+        _processor.RecheckInBackground();
+        return new { Started = true, Message = "Re-checking existing subtitles in the background. Any that may not fit appear at the top of the results; press Refresh to see them." };
     }
 
     /// <summary>Forgets scan history so every video is re-checked on the next run.</summary>

@@ -19,6 +19,7 @@
             #ForcedSubsConfigPage .fs-tag { display: inline-block; min-width: 6.5em; font-size: .8em; font-weight: 600; padding: .15em .5em; border-radius: 4px; margin-right: .6em; text-align: center; }
             #ForcedSubsConfigPage .fs-tag-Downloaded { background: #2e7d32; }
             #ForcedSubsConfigPage .fs-tag-NotFound { background: #555; }
+            #ForcedSubsConfigPage .fs-tag-Rejected { background: #8a5a00; }
             #ForcedSubsConfigPage .fs-tag-Error { background: #c62828; }
             #ForcedSubsConfigPage .fs-log { max-height: 24em; overflow-y: auto; margin-top: 1em; font-size: .9em; line-height: 1.5; }
             #ForcedSubsConfigPage .fs-log-row { display: flex; gap: .8em; padding: .3em 0; border-bottom: 1px solid rgba(255,255,255,.06); }
@@ -42,7 +43,7 @@
             #ForcedSubsConfigPage .fs-find-empty { padding: .6em 1em; opacity: .7; }
             #ForcedSubsConfigPage .fs-row { display: flex; align-items: center; gap: .8em; }
             #ForcedSubsConfigPage .fs-row .listItemBody { flex: 1; min-width: 0; }
-            #ForcedSubsConfigPage .fs-again { flex: none; margin: 0; font-size: .85em; }
+            #ForcedSubsConfigPage .fs-again, #ForcedSubsConfigPage .fs-reject { flex: none; margin: 0; font-size: .85em; }
             @media (max-width: 600px) { #ForcedSubsConfigPage .fs-log-row { flex-direction: column; gap: 0; } }
             @media (max-width: 600px) { #ForcedSubsConfigPage .fs-header { flex-direction: column; align-items: flex-start; } }
         </style>
@@ -202,7 +203,16 @@
                                 <input id="RequireHashMatch" type="checkbox" is="emby-checkbox" />
                                 <span>Only accept exact file-hash matches</span>
                             </label>
-                            <div class="fieldDescription checkboxFieldDescription">Guarantees sync but finds far fewer subtitles.</div>
+                            <div class="fieldDescription checkboxFieldDescription">Only take subtitles uploaded for your exact file. The surest way to stay in sync, but finds far fewer subtitles.</div>
+                        </div>
+                        <div class="selectContainer">
+                            <label class="selectLabel" for="MatchStrictness">When there is no exact match</label>
+                            <select is="emby-select" id="MatchStrictness" class="emby-select-withcolor emby-select">
+                                <option value="Balanced">Balanced: same source, release group or frame rate</option>
+                                <option value="Strict">Strict: same source or release group</option>
+                                <option value="Loose">Loose: take the best available, even if it may not line up</option>
+                            </select>
+                            <div class="fieldDescription">Balanced and Strict also skip subtitles made for a different source (such as BluRay or WEB), cut (such as Extended) or playback speed. This works best when file names keep the release details, for example "Film (2001) Bluray-1080p".</div>
                         </div>
                         <div class="checkboxContainer">
                             <label class="emby-checkbox-label">
@@ -230,7 +240,7 @@
                 <div class="fs-panel" data-tab="results" role="tabpanel">
                 <div class="verticalSection">
                     <h2 class="sectionTitle">Search again</h2>
-                    <div class="fieldDescription">Pick a show or movie to search OpenSubtitles for it again now, without waiting for the re-search period. Subtitles this plugin already downloaded are kept.</div>
+                    <div class="fieldDescription">Pick a show or movie to search OpenSubtitles for it again now, without waiting for the re-search period. Subtitles this plugin already downloaded are kept; if one doesn't line up, press Wrong subtitle next to it in the results below.</div>
                     <div class="fs-find">
                         <div class="inputContainer" style="margin:1em 0 0">
                             <label class="inputLabel inputLabelUnfocused" for="FsFind">Show or movie</label>
@@ -253,6 +263,7 @@
                     <div id="ReportCounts" class="fieldDescription"></div>
                     <div class="fs-buttons">
                         <button is="emby-button" type="button" id="FsRun" class="raised emby-button"><span>Run now</span></button>
+                        <button is="emby-button" type="button" id="FsRecheck" class="raised emby-button" title="Check subtitles you already have against the matching rules. Nothing is deleted or downloaded."><span>Re-check existing subtitles</span></button>
                         <button is="emby-button" type="button" id="FsRefresh" class="raised emby-button"><span>Refresh</span></button>
                         <button is="emby-button" type="button" id="ResetHistory" class="raised emby-button"><span>Forget history</span></button>
                     </div>
@@ -278,9 +289,9 @@
             (function () {
                 var pluginId = '5c6b4d1e-9f3a-4b8e-a2d7-0f1e6c3b9a47';
                 var page = document.querySelector('#ForcedSubsConfigPage');
-                var textFields = ['ApiKey', 'Username', 'Password', 'ForcedLanguage', 'RecheckAfterDays', 'MaxDownloadsPerRun', 'SaveLocation', 'DiscordWebhookUrl', 'PublicServerUrl'];
+                var textFields = ['ApiKey', 'Username', 'Password', 'ForcedLanguage', 'RecheckAfterDays', 'MaxDownloadsPerRun', 'SaveLocation', 'MatchStrictness', 'DiscordWebhookUrl', 'PublicServerUrl'];
                 var boolFields = ['DownloadFullWhenAudioForeign', 'ScanMovies', 'ScanEpisodes', 'CheckOnLibraryScan', 'RequireHashMatch', 'SkipMachineTranslated', 'NotifyDownloads', 'NotifyProblems'];
-                var labels = { Downloaded: 'Downloaded', NotFound: 'None available', Error: 'Error' };
+                var labels = { Downloaded: 'Downloaded', NotFound: 'None available', Error: 'Error', AlreadyHas: 'Already had', Rejected: 'Marked wrong' };
 
                 function $(sel) { return page.querySelector(sel); }
 
@@ -423,11 +434,13 @@
                             ' · None available: ' + (c.NotFound || 0) +
                             ' · Errors: ' + (c.Error || 0);
                         $('#ReportList').innerHTML = (r.Recent || []).map(function (x) {
-                            var again = x.Status === 'Downloaded' ? '' :
+                            var again = x.Status === 'Downloaded' || x.Status === 'AlreadyHas'
+                                ? (x.CanReject ? '<button is="emby-button" type="button" class="emby-button fs-reject" data-id="' + esc(x.ItemId) + '" title="Delete this subtitle and look for a different one"><span>Wrong subtitle</span></button>' : '') :
                                 '<button is="emby-button" type="button" class="emby-button fs-again" data-id="' + esc(x.ItemId) + '"><span>Search again</span></button>';
                             return '<div class="listItem fs-row"><div class="listItemBody">' +
                                 '<div class="listItemBodyText"><span class="fs-tag fs-tag-' + esc(x.Status) + '">' + esc(labels[x.Status] || x.Status) + '</span>' + esc(x.Name) + '</div>' +
-                                '<div class="listItemBodyText secondary">' + esc(x.Detail) + ' · ' + esc(new Date(x.LastChecked).toLocaleString()) + '</div></div>' + again + '</div>';
+                                '<div class="listItemBodyText secondary">' + esc(x.Detail) + (x.MatchReason ? ' (' + esc(x.MatchReason) + ')' : '') + ' · ' + esc(new Date(x.LastChecked).toLocaleString()) + '</div>' +
+                                (x.Warning ? '<div class="listItemBodyText secondary fs-warn">! May not fit: ' + esc(x.Warning) + '</div>' : '') + '</div>' + again + '</div>';
                         }).join('');
                     }, function () {
                         $('#ReportCounts').textContent = 'No results yet.';
@@ -515,6 +528,14 @@
                         loadStatus();
                         loadLog();
                     });
+                });
+
+                $('#FsRecheck').addEventListener('click', function () {
+                    post('ForcedSubtitles/Recheck').then(function (r) {
+                        Dashboard.alert(r.Message);
+                    }, function () {
+                        Dashboard.alert('Could not start the re-check. See the Log tab.');
+                    }).finally(loadLog);
                 });
 
                 $('#FsRefresh').addEventListener('click', function () {
@@ -665,6 +686,19 @@
                 });
 
                 $('#ReportList').addEventListener('click', function (e) {
+                    var wrong = e.target.closest('.fs-reject');
+                    if (wrong) {
+                        wrong.disabled = true;
+                        post('ForcedSubtitles/Reject?itemId=' + encodeURIComponent(wrong.getAttribute('data-id'))).then(function (r) {
+                            Dashboard.alert(r.Message);
+                        }, function () {
+                            Dashboard.alert('Could not remove the subtitle. See the Log tab.');
+                        }).finally(function () {
+                            loadReport();
+                            loadLog();
+                        });
+                        return;
+                    }
                     var btn = e.target.closest('.fs-again');
                     if (btn) {
                         btn.disabled = true;

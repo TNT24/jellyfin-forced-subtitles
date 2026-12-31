@@ -106,6 +106,28 @@ public sealed class SubtitleSaver
         return path;
     }
 
+    /// <summary>Deletes a subtitle this plugin saved. Does nothing if it is already gone.</summary>
+    /// <param name="path">The path from <see cref="SaveAsync"/>.</param>
+    public void Delete(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return;
+        }
+
+        _libraryMonitor.ReportFileSystemChangeBeginning(path);
+        try
+        {
+            File.Delete(path);
+        }
+        finally
+        {
+            _libraryMonitor.ReportFileSystemChangeComplete(path, false);
+        }
+
+        _activity.Info("Deleted " + path);
+    }
+
     private bool CanWrite(string folder)
     {
         var probe = Path.Combine(folder, ".forcedsubtitles-" + Guid.NewGuid().ToString("N") + ".tmp");

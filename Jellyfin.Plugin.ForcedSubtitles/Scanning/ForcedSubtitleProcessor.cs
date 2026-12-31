@@ -35,6 +35,9 @@ public sealed class ForcedSubtitleProcessor
     // seconds or minutes after 3am, instead of each wait slipping by a whole extra day.
     private static readonly TimeSpan Slack = TimeSpan.FromHours(4);
 
+    // How many subtitles to try for one video when they turn out not to fit its length. Each uses up a download.
+    private const int MaxAttempts = 3;
+
     private readonly ILibraryManager _libraryManager;
     private readonly SubtitleSaver _saver;
     private readonly IProviderManager _providerManager;
@@ -119,6 +122,146 @@ public sealed class ForcedSubtitleProcessor
         });
     }
 
+    /// <summary>
+    /// Deletes the subtitle this plugin downloaded for a video and remembers not to use it again.
+    /// </summary>
+    /// <param name="video">The video.</param>
+    /// <returns>False if there is no downloaded subtitle on record.</returns>
+    public bool RejectSubtitle(Video video)
+    {
+        if (_store.Get(video.Id) is not { Status: ScanStatus.Downloaded, SavedPath: string path } record)
+        {
+            return false;
+        }
+
+        _saver.Delete(path);
+        _store.Reject(video.Id, record);
+        _activity.Info($"Subtitle for {record.Name} marked as wrong; it won't be used again");
+        QueueRefresh(video);
+        return true;
+    }
+
+    /// <summary>
+    /// Checks the subtitles videos already have against the current matching rules, in the background. Doubtful ones
+    /// are flagged in the results; nothing is deleted or downloaded.
+    /// </summary>
+    public void RecheckInBackground()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RecheckAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _activity.Error("Re-check of existing subtitles failed", ex);
+            }
+        });
+    }
+
+    private async Task RecheckAsync()
+    {
+        if (!await _runLock.WaitAsync(0).ConfigureAwait(false))
+        {
+            _activity.Info("A check is already running; try the re-check again when it finishes");
+            return;
+        }
+
+        try
+        {
+            var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+            var language = string.IsNullOrWhiteSpace(config.ForcedLanguage) ? "eng" : config.ForcedLanguage.Trim();
+            var videos = _inspector.WithOtherVersions(GetVideos(config));
+            _activity.Info($"Re-checking the existing subtitles of {videos.Count} videos");
+
+            int looked = 0, flagged = 0, failed = 0;
+            foreach (var video in videos)
+            {
+                try
+                {
+                    var record = _store.Get(video.Id);
+                    string? warning, reason = null;
+                    if (record is { Status: ScanStatus.Downloaded, SavedPath: string path })
+                    {
+                        if (!File.Exists(path))
+                        {
+                            continue;
+                        }
+
+                        (warning, reason) = await RecheckDownloadAsync(video, record, path, language).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        // Not on record as ours, so where it came from isn't known. Its length can still be compared.
+                        var files = _inspector.GetSubtitleFiles(video, language).Where(File.Exists).ToList();
+                        if (files.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        var tooLong = files.FirstOrDefault(f => SubtitleTiming.RunsPastEnd(File.ReadAllBytes(f), GetRuntime(video)));
+                        warning = tooLong is null ? null : $"{Path.GetFileName(tooLong)} runs on after the video ends; remove it with Jellyfin's Edit subtitles";
+                    }
+
+                    looked++;
+                    if (record is not null)
+                    {
+                        _store.SetWarning(video.Id, record, warning, reason);
+                    }
+
+                    if (warning is not null)
+                    {
+                        flagged++;
+                        _activity.Warning($"Subtitle for {Record(video, ScanStatus.AlreadyHas, string.Empty).Name} may not fit: {warning}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    _activity.Error("Could not re-check " + video.Name, ex);
+                }
+            }
+
+            _store.Save();
+            _activity.Info($"Re-check done: {looked} looked at, {flagged} may not fit" + (failed > 0 ? $", {failed} failed" : string.Empty));
+        }
+        finally
+        {
+            _runLock.Release();
+        }
+    }
+
+    private async Task<(string? Warning, string? Reason)> RecheckDownloadAsync(Video video, ScanRecord record, string path, string language)
+    {
+        if (SubtitleTiming.RunsPastEnd(await File.ReadAllBytesAsync(path).ConfigureAwait(false), GetRuntime(video)))
+        {
+            return ("runs on after the video ends", null);
+        }
+
+        // Look it up again for its frame rate and whether it matches the file exactly. Searches are free.
+        var release = ScanStore.GetRelease(record);
+        var forced = record.Detail?.StartsWith("Forced", StringComparison.Ordinal) == true;
+        var query = _inspector.BuildQuery(video, language, forced ? ForeignPartsFilter.Only : ForeignPartsFilter.Exclude);
+        var results = query is null ? [] : await _client.SearchAsync(query, CancellationToken.None).ConfigureAwait(false);
+        var found = record.FileId is int id
+            ? results.FirstOrDefault(r => r.Attributes.Files.Any(f => f.FileId == id))
+            : results.Where(r => release is not null && string.Equals(r.Attributes.Release, release, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(r => r.Attributes.MovieHashMatch == true)
+                .FirstOrDefault();
+
+        // No longer listed: its release name still says something.
+        return SubtitleRanker.Check(found?.Attributes ?? new SubtitleAttributes { Release = release }, _inspector.GetDetails(video));
+    }
+
+    private static TimeSpan? GetRuntime(Video video) => video.RunTimeTicks is long ticks ? TimeSpan.FromTicks(ticks) : null;
+
+    private void QueueRefresh(Video video)
+        => _providerManager.QueueRefresh(
+            video.Id,
+            new MetadataRefreshOptions(new DirectoryService(_fileSystem)),
+            RefreshPriority.Normal);
+
     private async Task<RunResult> RunCoreAsync(bool newItemsOnly, IReadOnlyList<Video>? only, string? label, IProgress<double> progress, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
@@ -169,7 +312,7 @@ public sealed class ForcedSubtitleProcessor
                 return RunResult.NotRun;
             }
 
-            var videos = only ?? GetVideos(config);
+            var videos = _inspector.WithOtherVersions(only ?? GetVideos(config));
             if (!newItemsOnly && only is null)
             {
                 // A run over every library and type has just listed every video Jellyfin has, so anything else
@@ -193,7 +336,7 @@ public sealed class ForcedSubtitleProcessor
                 _activity.Info($"Checking {videos.Count} videos");
             }
 
-            int downloads = 0, searched = 0, notFound = 0, errors = 0;
+            int downloads = 0, searched = 0, notFound = 0, errors = 0, unfit = 0;
             var downloaded = new List<DownloadedSubtitle>();
             var notAnalyzed = new HashSet<Guid>();
             for (int i = 0; i < videos.Count; i++)
@@ -210,18 +353,20 @@ public sealed class ForcedSubtitleProcessor
 
                 // A re-search ignores the wait after "none available" or an error. A subtitle this plugin
                 // downloaded that is still on disk is kept, though: Jellyfin may just not have picked it up yet.
-                if (only is not null && record?.Status != ScanStatus.Downloaded)
+                var rejected = record is null ? RejectedSubtitles.None : new RejectedSubtitles(record.RejectedFileIds, record.RejectedReleases);
+                if (only is not null && record?.Status is not (ScanStatus.Downloaded or ScanStatus.Rejected))
                 {
                     record = null;
                 }
 
-                var outcome = await ProcessAsync(video, record, config, downloaded, notAnalyzed, cancellationToken).ConfigureAwait(false);
+                var outcome = await ProcessAsync(video, record, rejected, config, downloaded, notAnalyzed, cancellationToken).ConfigureAwait(false);
                 if (outcome is null)
                 {
                     continue;
                 }
 
                 searched++;
+                unfit += outcome.RejectedFileIds.Length;
                 _store.Set(video.Id, outcome);
                 switch (outcome.Status)
                 {
@@ -241,7 +386,7 @@ public sealed class ForcedSubtitleProcessor
                     _store.Save();
                 }
 
-                if (downloads >= Math.Max(1, config.MaxDownloadsPerRun))
+                if (downloads + unfit >= Math.Max(1, config.MaxDownloadsPerRun))
                 {
                     _activity.Info($"Reached {config.MaxDownloadsPerRun} downloads for this run; stopping");
                     break;
@@ -314,6 +459,7 @@ public sealed class ForcedSubtitleProcessor
         {
             case null:
             case ScanStatus.AlreadyHas:
+            case ScanStatus.Rejected:
                 return true;
 
             // We saved a file and Jellyfin just hasn't picked it up yet, unless the file has since been deleted.
@@ -348,15 +494,16 @@ public sealed class ForcedSubtitleProcessor
     /// Checks one video. Returns null when nothing changed and no record needs writing.
     /// A download is also added to <paramref name="downloaded"/>, for Discord.
     /// </summary>
-    private async Task<ScanRecord?> ProcessAsync(Video video, ScanRecord? previous, PluginConfiguration config, List<DownloadedSubtitle> downloaded, HashSet<Guid> notAnalyzed, CancellationToken cancellationToken)
+    private async Task<ScanRecord?> ProcessAsync(Video video, ScanRecord? previous, RejectedSubtitles rejected, PluginConfiguration config, List<DownloadedSubtitle> downloaded, HashSet<Guid> notAnalyzed, CancellationToken cancellationToken)
     {
         var language = string.IsNullOrWhiteSpace(config.ForcedLanguage) ? "eng" : config.ForcedLanguage.Trim();
-        var state = _inspector.Inspect(video, language);
+        var state = _inspector.Inspect(video, language, previous?.RemovedPath);
 
         // Not probed yet (e.g. just added): we can't see its embedded tracks, so don't guess. Try again later.
         if (!state.IsAnalyzed)
         {
-            notAnalyzed.Add(video.Id);
+            // Listed under the main version, because that is the item new-video checks wait for.
+            notAnalyzed.Add(_inspector.GetMainVersion(video).Id);
             return null;
         }
 
@@ -373,7 +520,8 @@ public sealed class ForcedSubtitleProcessor
 
         if (need == Need.Nothing)
         {
-            return previous?.Status == ScanStatus.AlreadyHas ? null : Record(video, ScanStatus.AlreadyHas, Describe(state));
+            // Our own download is what covers it: keep that record, so the user can still say it doesn't fit.
+            return previous?.Status is ScanStatus.AlreadyHas or ScanStatus.Downloaded ? null : Record(video, ScanStatus.AlreadyHas, Describe(state));
         }
 
         var now = DateTime.UtcNow;
@@ -396,22 +544,60 @@ public sealed class ForcedSubtitleProcessor
             return null;
         }
 
+        // Subtitles that turned out not to fit, remembered whatever happens next so they aren't downloaded again.
+        var unfit = new List<int>();
+        ScanRecord Result(ScanStatus status, string detail)
+        {
+            var record = Record(video, status, detail);
+            record.RejectedFileIds = [.. unfit];
+            return record;
+        }
+
         try
         {
             var results = await _client.SearchAsync(query, cancellationToken).ConfigureAwait(false);
             // A title-only search can match the wrong film or show, so then only trust exact file-hash matches.
-            var best = SubtitleRanker.PickBest(results, query.Language, wantForced, video.Path, config, requireHash: !query.HasStrongId);
-            if (best is null)
+            var candidates = SubtitleRanker.Rank(results, query.Language, wantForced, _inspector.GetDetails(video), config, !query.HasStrongId, rejected);
+            var kind = (wantForced ? "forced " : "full ") + language + " subtitle";
+            if (candidates.Count == 0)
             {
-                return Record(video, ScanStatus.NotFound, (wantForced ? "No forced " : "No full ") + language + " subtitle found");
+                return Result(ScanStatus.NotFound, results.Count == 0 ? $"No {kind} found" : $"No {kind} found that fits this file ({results.Count} looked at)");
             }
 
             // Pick the folder before downloading: a download counts against the allowance even if saving fails.
             var folder = _saver.ResolveFolder(video, config.SaveLocation);
 
-            var (content, remaining) = await _client.DownloadAsync(best.File.FileId, cancellationToken).ConfigureAwait(false);
+            var runtime = GetRuntime(video);
+            RankedSubtitle? best = null;
+            byte[] bytes = [];
+            int? remaining = null;
+            foreach (var candidate in candidates.Take(MaxAttempts))
+            {
+                (var content, remaining) = await _client.DownloadAsync(candidate.File.FileId, cancellationToken).ConfigureAwait(false);
+                await using (content.ConfigureAwait(false))
+                {
+                    using var copy = new MemoryStream();
+                    await content.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
+                    bytes = copy.ToArray();
+                }
+
+                if (!SubtitleTiming.RunsPastEnd(bytes, runtime))
+                {
+                    best = candidate;
+                    break;
+                }
+
+                unfit.Add(candidate.File.FileId);
+                _activity.Info($"Skipped {candidate.Entry.Attributes.Release} for {Record(video, ScanStatus.NotFound, string.Empty).Name}: it runs on after the video ends");
+            }
+
+            if (best is null)
+            {
+                return Result(ScanStatus.NotFound, $"No {kind} found that fits this file's length ({unfit.Count} tried)");
+            }
+
             string savedPath;
-            await using (content.ConfigureAwait(false))
+            using (var content = new MemoryStream(bytes))
             {
                 savedPath = await _saver.SaveAsync(
                     video,
@@ -423,13 +609,12 @@ public sealed class ForcedSubtitleProcessor
                     cancellationToken).ConfigureAwait(false);
             }
 
-            _providerManager.QueueRefresh(
-                video.Id,
-                new MetadataRefreshOptions(new DirectoryService(_fileSystem)),
-                RefreshPriority.Normal);
+            QueueRefresh(video);
 
-            var record = Record(video, ScanStatus.Downloaded, (wantForced ? "Forced: " : "Full: ") + best.Entry.Attributes.Release);
+            var record = Result(ScanStatus.Downloaded, (wantForced ? "Forced: " : "Full: ") + best.Entry.Attributes.Release);
             record.SavedPath = savedPath;
+            record.FileId = best.File.FileId;
+            record.MatchReason = best.Reason;
             downloaded.Add(new DownloadedSubtitle(
                 video.Id,
                 record.Name,
@@ -439,24 +624,24 @@ public sealed class ForcedSubtitleProcessor
                 remaining));
             _activity.Info(string.Format(
                 CultureInfo.InvariantCulture,
-                "Downloaded {0} {1} subtitle for {2} ({3}{4}){5}",
+                "Downloaded {0} {1} subtitle for {2} ({3}; {4}){5}",
                 wantForced ? "forced" : "full",
                 language,
                 record.Name,
                 best.Entry.Attributes.Release,
-                best.Entry.Attributes.MovieHashMatch == true ? ", hash match" : string.Empty,
+                best.Reason,
                 remaining is int left ? $"; {left} downloads left today" : string.Empty));
             return record;
         }
         catch (DownloadQuotaExceededException ex)
         {
             _activity.Warning(ex.Message);
-            return Record(video, ScanStatus.Error, "Quota reached, will retry next run");
+            return Result(ScanStatus.Error, "Quota reached, will retry next run");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _activity.Error("Failed for " + Record(video, ScanStatus.Error, string.Empty).Name, ex);
-            return Record(video, ScanStatus.Error, ex.Message);
+            return Result(ScanStatus.Error, ex.Message);
         }
     }
 
@@ -546,15 +731,20 @@ public sealed class ForcedSubtitleProcessor
     private static string Describe(SubtitleState s)
         => s.AudioIsTarget ? "Has forced subtitle" : $"Audio is {s.AudioLanguage}; has full subtitle";
 
-    private static ScanRecord Record(Video video, ScanStatus status, string detail) => new()
+    private ScanRecord Record(Video video, ScanStatus status, string detail) => new()
     {
         Name = video is MediaBrowser.Controller.Entities.TV.Episode e
             ? $"{e.SeriesName} S{e.ParentIndexNumber:00}E{e.IndexNumber:00} - {e.Name}"
-            : $"{video.Name} ({video.ProductionYear})",
+            : DescribeMovie(video, _inspector.GetMainVersion(video)),
         LastChecked = DateTime.UtcNow,
         Status = status,
         Detail = detail
     };
+
+    // Other versions of a film are told apart by file name.
+    private static string DescribeMovie(Video video, Video main)
+        => $"{main.Name} ({main.ProductionYear})"
+            + (ReferenceEquals(video, main) ? string.Empty : $" [{Path.GetFileNameWithoutExtension(video.Path)}]");
 }
 
 /// <summary>What a run did.</summary>

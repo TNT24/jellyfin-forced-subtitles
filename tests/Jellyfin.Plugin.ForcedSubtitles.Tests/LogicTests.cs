@@ -57,7 +57,7 @@ public class QueryStringTests
 
 public class RankerTests
 {
-    private static SubtitleEntry Sub(int fileId, bool forced, string release = "x", bool hash = false, int downloads = 0, string lang = "en", bool machine = false, int files = 1)
+    private static SubtitleEntry Sub(int fileId, bool forced, string release = "x", bool hash = false, int downloads = 0, string lang = "en", bool machine = false, int files = 1, float? fps = null)
     {
         var a = new SubtitleAttributes
         {
@@ -66,7 +66,8 @@ public class RankerTests
             Release = release,
             MovieHashMatch = hash,
             DownloadCount = downloads,
-            MachineTranslated = machine
+            MachineTranslated = machine,
+            Fps = fps
         };
         for (int i = 0; i < files; i++)
         {
@@ -78,10 +79,90 @@ public class RankerTests
 
     private static readonly PluginConfiguration Config = new();
 
+    private static VideoDetails Video(string path, float? fps = null, string title = "Heat", int? year = 1995) => new(path, [title], year, fps);
+
+    private static int? Pick(string file, MatchStrictness strictness, float? fps, params SubtitleEntry[] subs)
+        => SubtitleRanker.PickBest(subs, "en", true, Video("/m/" + file + ".mkv", fps), new PluginConfiguration { MatchStrictness = strictness })?.File.FileId;
+
+    [Theory]
+    [InlineData("Heat.1995.1080p.BluRay.x264-GRP", "Heat.1995.1080p.WEB-DL.x264-OTHER")] // source
+    [InlineData("Heat (1995) Bluray-1080p", "Heat.1995.HDTV.x264-OTHER")]
+    [InlineData("Heat.1995.1080p.BluRay.x264-GRP", "Heat.1995.EXTENDED.1080p.BluRay.x264-GRP")] // cut
+    [InlineData("Heat (1995) {edition-Director's Cut} Bluray-1080p", "Heat.1995.1080p.BluRay.x264-GRP")]
+    [InlineData("Heat (1995) - Extended", "Heat.1995.Theatrical.BluRay")]
+    public void Conflicts_AreOnlyAcceptedWhenLoose(string file, string release)
+    {
+        var sub = Sub(1, true, release, downloads: 90000, fps: 23.976f);
+        Assert.Null(Pick(file, MatchStrictness.Balanced, 23.976f, sub));
+        Assert.Null(Pick(file, MatchStrictness.Strict, 23.976f, sub));
+        Assert.Equal(1, Pick(file, MatchStrictness.Loose, 23.976f, sub));
+        // An exact file match beats what the names say.
+        sub.Attributes.MovieHashMatch = true;
+        Assert.Equal(1, Pick(file, MatchStrictness.Strict, 23.976f, sub));
+    }
+
+    [Theory]
+    [InlineData("Heat (1995) WEBDL-1080p", "Heat.1995.1080p.WEB-DL.DD5.1-X")]
+    [InlineData("Heat (1995) Bluray-1080p", "Heat 1995 Blu-Ray 720p")]
+    [InlineData("Heat (1995) Bluray-1080p", "Heat.1995.BDRip.XviD-X")]
+    [InlineData("Heat (1995) [tmdbid-949] - [WEBRip-1080p]", "Heat.1995.AMZN.WEB-DL")]
+    [InlineData("Heat.1995.Extended.BluRay-X", "Heat (1995) Extended Cut Blu-ray")]
+    [InlineData("Heat.1995.BluRay-X", "Heat.1995.Theatrical.Cut.BluRay-Y")]
+    [InlineData("Heat.1995.BluRay-X", "Heat.1995.WEB-DL / Heat.1995.BluRay")]
+    public void SameSourceSpeltDifferently_IsAccepted(string file, string release)
+        => Assert.Equal(1, Pick(file, MatchStrictness.Strict, null, Sub(1, true, release)));
+
+    [Theory]
+    [InlineData(23.976f, 25f, false)]
+    [InlineData(25f, 23.976f, false)]
+    [InlineData(25f, 50f, true)]
+    [InlineData(23.976f, 29.97f, true)] // NTSC repeats frames; it plays at the same speed
+    [InlineData(23.976f, 24f, true)]
+    [InlineData(23.976f, 0f, true)] // not given
+    public void FrameRates_ConflictOnlyWhenSpeedDiffers(float video, float sub, bool accepted)
+        => Assert.Equal(accepted ? 1 : null, Pick("Heat.1995.BluRay-X", MatchStrictness.Balanced, video, Sub(1, true, "Heat.1995.BluRay-Y", fps: sub)));
+
+    [Fact]
+    public void PlainFileName_NeedsTheSameFrameRate()
+    {
+        Assert.Null(Pick("Heat (1995)", MatchStrictness.Balanced, 23.976f, Sub(1, true, "Heat.1995.BluRay-Y")));
+        Assert.Equal(1, Pick("Heat (1995)", MatchStrictness.Balanced, 23.976f, Sub(1, true, "Heat.1995.BluRay-Y", fps: 23.98f)));
+        Assert.Null(Pick("Heat (1995)", MatchStrictness.Strict, 23.976f, Sub(1, true, "Heat.1995.BluRay-Y", fps: 23.98f)));
+    }
+
+    [Fact]
+    public void BareRelease_DoesNotBeatTheSameRelease()
+        => Assert.Equal(2, Pick("Heat.1995.1080p.BluRay.x264-GRP", MatchStrictness.Loose, null,
+            Sub(1, true, "Heat.1995", downloads: 90000), Sub(2, true, "Heat.1995.1080p.BluRay.x264-GRP")));
+
+    [Fact]
+    public void Titles_AreNotMistakenForTags()
+    {
+        var web = new VideoDetails("/m/Charlotte's Web (1973) Bluray-1080p.mkv", ["Charlotte's Web"], 1973, null);
+        Assert.NotNull(SubtitleRanker.PickBest([Sub(1, true, "Charlottes.Web.1973.BluRay.x264-X")], "en", true, web, Config));
+        var episode = new VideoDetails("/m/Show - S01E02 - The Extended Family WEBDL-1080p.mkv", ["Show", "The Extended Family"], 2010, null);
+        Assert.NotNull(SubtitleRanker.PickBest([Sub(1, true, "Show.S01E02.720p.WEB-DL-X")], "en", true, episode, Config));
+    }
+
+    [Fact]
+    public void RejectedSubtitles_AreNeverPickedAgain()
+    {
+        SubtitleEntry[] subs = [Sub(1, true, "Heat.1995.BluRay-A", hash: true), Sub(2, true, "Heat.1995.BluRay-B", downloads: 9), Sub(3, true, "Heat.1995.BluRay-C")];
+        var best = SubtitleRanker.PickBest(subs, "en", true, Video("/m/Heat.1995.BluRay.mkv"), Config, rejected: new RejectedSubtitles([1], ["heat.1995.bluray-b"]));
+        Assert.Equal(3, best!.File.FileId);
+    }
+
+    [Fact]
+    public void Sort_KeepsEverything_LikeliestFirst()
+    {
+        var sorted = SubtitleRanker.Sort([Sub(1, false, "Heat.1995.WEB", downloads: 90000), Sub(2, true, "Heat.1995.BluRay")], Video("/m/Heat.1995.BluRay.mkv"));
+        Assert.Equal(["2", "1"], sorted.Select(x => x.Id));
+    }
+
     [Fact]
     public void NeverPicksFullSubtitleWhenForcedWanted()
     {
-        var best = SubtitleRanker.PickBest([Sub(1, forced: false, downloads: 99999)], "en", forced: true, "/m/Heat.mkv", Config);
+        var best = SubtitleRanker.PickBest([Sub(1, forced: false, downloads: 99999)], "en", forced: true, Video("/m/Heat.mkv"), Config);
         Assert.Null(best);
     }
 
@@ -90,7 +171,7 @@ public class RankerTests
     {
         var best = SubtitleRanker.PickBest(
             [Sub(1, true, downloads: 50000), Sub(2, true, hash: true)],
-            "en", true, "/m/Heat.mkv", Config);
+            "en", true, Video("/m/Heat.mkv"), Config);
         Assert.Equal(2, best!.File.FileId);
     }
 
@@ -99,7 +180,7 @@ public class RankerTests
     {
         var best = SubtitleRanker.PickBest(
             [Sub(1, true, "Heat.1995.720p.WEB-DL", downloads: 3000), Sub(2, true, "Heat.1995.1080p.BluRay.x264-GROUP", downloads: 100)],
-            "en", true, "/m/Heat.1995.1080p.BluRay.x264-GROUP.mkv", Config);
+            "en", true, Video("/m/Heat.1995.1080p.BluRay.x264-GROUP.mkv"), Config);
         Assert.Equal(2, best!.File.FileId);
     }
 
@@ -108,15 +189,130 @@ public class RankerTests
     {
         var best = SubtitleRanker.PickBest(
             [Sub(1, true, lang: "fr"), Sub(2, true, machine: true), Sub(3, true, files: 2)],
-            "en", true, "/m/a.mkv", Config);
+            "en", true, Video("/m/a.mkv"), Config);
         Assert.Null(best);
     }
 
     [Fact]
     public void RequireHash_RejectsNonHashResults()
     {
-        var best = SubtitleRanker.PickBest([Sub(1, true, downloads: 1000)], "en", true, "/m/a.mkv", Config, requireHash: true);
+        var best = SubtitleRanker.PickBest([Sub(1, true, downloads: 1000)], "en", true, Video("/m/a.mkv"), Config, requireHash: true);
         Assert.Null(best);
+    }
+}
+
+public class TrackSourceTests
+{
+    private static MediaBrowser.Model.Entities.MediaStream Stream(MediaBrowser.Model.Entities.MediaStreamType type, string codec, string? profile = null, int? height = null, bool external = false)
+        => new() { Type = type, Codec = codec, Profile = profile, Height = height, IsExternal = external };
+
+    [Theory]
+    [InlineData("truehd", null, "subrip", 1080, false, TrackSource.BluRay)]
+    [InlineData("dts", "DTS-HD MA", "subrip", 800, false, TrackSource.BluRay)]
+    [InlineData("eac3", null, "PGSSUB", 1080, false, TrackSource.BluRay)]
+    [InlineData("eac3", null, "subrip", 1080, false, TrackSource.ProbablyWeb)]
+    [InlineData("ac3", null, "DVDSUB", 576, false, TrackSource.Dvd)]
+    [InlineData("ac3", null, "DVDSUB", 1080, false, TrackSource.Unknown)]
+    [InlineData("aac", null, "PGSSUB", 1080, true, TrackSource.Unknown)]
+    [InlineData("dts", "DTS", "subrip", 1080, false, TrackSource.Unknown)]
+    public void Tracks_SuggestTheSource(string audio, string? profile, string subtitle, int height, bool external, TrackSource expected)
+        => Assert.Equal(expected, SubtitleInspector.GuessSource([
+            Stream(MediaBrowser.Model.Entities.MediaStreamType.Video, "h264", height: height),
+            Stream(MediaBrowser.Model.Entities.MediaStreamType.Audio, audio, profile),
+            Stream(MediaBrowser.Model.Entities.MediaStreamType.Subtitle, subtitle, external: external)]));
+
+    private static bool Accepts(string path, TrackSource tracks, string release, MatchStrictness strictness = MatchStrictness.Balanced)
+    {
+        var a = new SubtitleAttributes { Language = "en", Release = release };
+        a.Files.Add(new SubtitleFile { FileId = 1 });
+        return SubtitleRanker.PickBest([new SubtitleEntry { Attributes = a }], "en", false, new VideoDetails(path, ["Heat"], 1995, null, tracks), new PluginConfiguration { MatchStrictness = strictness }) is not null;
+    }
+
+    [Fact]
+    public void PlainFileName_FallsBackToTracks()
+    {
+        const string Plain = "/films/Heat (1995)/Heat (1995).mkv";
+        Assert.True(Accepts(Plain, TrackSource.BluRay, "Heat.1995.BluRay-X", MatchStrictness.Strict));
+        Assert.False(Accepts(Plain, TrackSource.BluRay, "Heat.1995.WEB-DL-X"));
+        Assert.True(Accepts(Plain, TrackSource.ProbablyWeb, "Heat.1995.WEB-DL-X"));
+        Assert.False(Accepts(Plain, TrackSource.ProbablyWeb, "Heat.1995.WEB-DL-X", MatchStrictness.Strict));
+
+        // What the name says wins.
+        Assert.True(Accepts("/films/Heat (1995) WEBDL-1080p.mkv", TrackSource.BluRay, "Heat.1995.WEB-DL-X"));
+    }
+
+    [Fact]
+    public void PlainFileName_FallsBackToItsFolder()
+    {
+        Assert.True(Accepts("/films/Heat.1995.1080p.BluRay-GRP/heat.mkv", TrackSource.Unknown, "Heat.1995.BluRay-X"));
+        Assert.False(Accepts("/films/Heat.1995.1080p.BluRay-GRP/heat.mkv", TrackSource.Unknown, "Heat.1995.WEB-DL-X"));
+        Assert.False(Accepts("/BluRay films/heat.mkv", TrackSource.Unknown, "Heat.1995.BluRay-X"));
+    }
+
+    [Fact]
+    public void Check_ReportsOnlyContradictions()
+    {
+        var video = new VideoDetails("/films/Heat (1995) Bluray-1080p.mkv", ["Heat"], 1995, 23.976f);
+        Assert.Equal("different source", SubtitleRanker.Check(new SubtitleAttributes { Release = "Heat.1995.WEB-DL-X" }, video).Problem);
+        Assert.Null(SubtitleRanker.Check(new SubtitleAttributes { Release = "Heat.1995" }, video).Problem);
+        Assert.Null(SubtitleRanker.Check(new SubtitleAttributes { Release = "Heat.1995.WEB-DL-X", MovieHashMatch = true }, video).Problem);
+        Assert.Null(SubtitleRanker.Check(new SubtitleAttributes(), video).Problem);
+    }
+}
+
+public class SubtitleTimingTests
+{
+    private static bool RunsPastEnd(System.TimeSpan? runtime, params string[] starts)
+        => SubtitleTiming.RunsPastEnd(System.Text.Encoding.UTF8.GetBytes(string.Join("\r\n\r\n", starts.Select((t, i) => $"{i + 1}\r\n{t},000 --> {t},900\r\nHello"))), runtime);
+
+    [Fact]
+    public void LinesAfterTheEnd_DoNotFit()
+    {
+        var runtime = System.TimeSpan.FromMinutes(100);
+        Assert.True(RunsPastEnd(runtime, "00:01:00", "01:41:00", "01:42:00"));
+        Assert.False(RunsPastEnd(runtime, "00:01:00", "01:39:59", "01:40:03"));
+        Assert.False(RunsPastEnd(runtime, "00:01:00", "99:59:59")); // a closing advert
+        Assert.False(RunsPastEnd(null, "01:41:00", "01:42:00"));
+    }
+}
+
+public class ScanStoreTests
+{
+    // Only answers PluginConfigurationsPath, the one path the store uses.
+    public class PathsProxy : System.Reflection.DispatchProxy
+    {
+        public string Root { get; set; } = string.Empty;
+
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args) => Root;
+    }
+
+    [Fact]
+    public void Rejections_SurviveLaterResultsAndRestarts()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            var paths = System.Reflection.DispatchProxy.Create<MediaBrowser.Common.Configuration.IApplicationPaths, PathsProxy>();
+            ((PathsProxy)(object)paths).Root = root;
+            ScanStore Open() => new(paths, Microsoft.Extensions.Logging.Abstractions.NullLogger<ScanStore>.Instance);
+            Guid a = Guid.NewGuid(), b = Guid.NewGuid();
+
+            var store = Open();
+            store.Reject(a, new ScanRecord { Status = ScanStatus.Downloaded, FileId = 7, SavedPath = "a.srt", Detail = "Forced: Rel-A" });
+            store.Reject(b, new ScanRecord { Status = ScanStatus.Downloaded, SavedPath = "b.srt", Detail = "Forced: Rel: B" });
+            Assert.Equal("a.srt", store.Get(a)!.RemovedPath);
+            store.Set(a, new ScanRecord { Status = ScanStatus.Downloaded, FileId = 9, RejectedFileIds = [8] });
+            store.Save();
+
+            Assert.Equal([7, 8], Open().Get(a)!.RejectedFileIds);
+            Assert.Empty(Open().Get(a)!.RejectedReleases);
+            Assert.Equal(["Rel: B"], Open().Get(b)!.RejectedReleases);
+            Assert.Equal(ScanStatus.Rejected, Open().Get(b)!.Status);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
     }
 }
 

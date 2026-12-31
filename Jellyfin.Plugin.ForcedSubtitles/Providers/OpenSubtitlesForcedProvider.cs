@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.ForcedSubtitles.Configuration;
 using Jellyfin.Plugin.ForcedSubtitles.OpenSubtitles;
 using Jellyfin.Plugin.ForcedSubtitles.Scanning;
 using MediaBrowser.Controller.Providers;
@@ -20,16 +21,19 @@ public class OpenSubtitlesForcedProvider : ISubtitleProvider
 {
     private readonly OpenSubtitlesClient _client;
     private readonly SubtitleInspector _inspector;
+    private readonly ScanStore _store;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="OpenSubtitlesForcedProvider"/> class.
     /// </summary>
     /// <param name="client">OpenSubtitles client.</param>
     /// <param name="inspector">Subtitle inspector.</param>
-    public OpenSubtitlesForcedProvider(OpenSubtitlesClient client, SubtitleInspector inspector)
+    /// <param name="store">Scan state store.</param>
+    public OpenSubtitlesForcedProvider(OpenSubtitlesClient client, SubtitleInspector inspector, ScanStore store)
     {
         _client = client;
         _inspector = inspector;
+        _store = store;
     }
 
     /// <inheritdoc />
@@ -63,16 +67,29 @@ public class OpenSubtitlesForcedProvider : ISubtitleProvider
 
         var results = await _client.SearchAsync(query, cancellationToken).ConfigureAwait(false);
 
-        // Jellyfin's automatic downloader takes the top result unseen, so apply the plugin's setting there.
-        // A person searching by hand sees the machine-translated flag and can decide.
-        var skipMachine = request.IsAutomated && (Plugin.Instance?.Configuration.SkipMachineTranslated ?? true);
+        // Jellyfin's automatic downloader takes the top result unseen, so it only gets what the plugin itself would
+        // accept. A person searching by hand sees everything, likeliest first, and can decide.
+        var details = _inspector.GetDetails(video);
+        IEnumerable<SubtitleEntry> sorted;
+        if (request.IsAutomated)
+        {
+            var record = _store.Get(video.Id);
+            sorted = SubtitleRanker.Rank(
+                results,
+                query.Language,
+                false,
+                details,
+                Plugin.Instance?.Configuration ?? new PluginConfiguration(),
+                !query.HasStrongId,
+                record is null ? null : new RejectedSubtitles(record.RejectedFileIds, record.RejectedReleases)).Select(r => r.Entry);
+        }
+        else
+        {
+            sorted = SubtitleRanker.Sort(results.Where(r => r.Attributes.Files.Count == 1), details);
+        }
 
-        return results
-            .Where(r => r.Attributes.Files.Count == 1)
-            .Where(r => !skipMachine || (!r.Attributes.AiTranslated && !r.Attributes.MachineTranslated))
+        return sorted
             .Where(r => !request.IsPerfectMatch || r.Attributes.MovieHashMatch == true)
-            .OrderByDescending(r => r.Attributes.MovieHashMatch == true)
-            .ThenByDescending(r => r.Attributes.DownloadCount)
             .Select(r =>
             {
                 var a = r.Attributes;

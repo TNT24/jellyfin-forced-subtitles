@@ -21,7 +21,10 @@ public enum ScanStatus
     NotFound,
 
     /// <summary>Something went wrong; retried next run.</summary>
-    Error
+    Error,
+
+    /// <summary>The user said the downloaded subtitle doesn't fit; another is searched for on the next run.</summary>
+    Rejected
 }
 
 /// <summary>Result of the last check of one video.</summary>
@@ -41,6 +44,24 @@ public sealed class ScanRecord
 
     /// <summary>Gets or sets the subtitle file written, for <see cref="ScanStatus.Downloaded"/>.</summary>
     public string? SavedPath { get; set; }
+
+    /// <summary>Gets or sets the OpenSubtitles file id downloaded, for <see cref="ScanStatus.Downloaded"/>.</summary>
+    public int? FileId { get; set; }
+
+    /// <summary>Gets or sets why the downloaded subtitle was expected to fit.</summary>
+    public string? MatchReason { get; set; }
+
+    /// <summary>Gets or sets why the subtitle may not fit, from the last re-check of existing subtitles.</summary>
+    public string? Warning { get; set; }
+
+    /// <summary>Gets or sets the deleted subtitle file, for <see cref="ScanStatus.Rejected"/>. Jellyfin may still list it.</summary>
+    public string? RemovedPath { get; set; }
+
+    /// <summary>Gets or sets the OpenSubtitles file ids that don't fit this video.</summary>
+    public int[] RejectedFileIds { get; set; } = [];
+
+    /// <summary>Gets or sets the releases that don't fit, for downloads from before file ids were remembered.</summary>
+    public string[] RejectedReleases { get; set; } = [];
 }
 
 /// <summary>
@@ -78,16 +99,70 @@ public sealed class ScanStore
         }
     }
 
-    /// <summary>Stores a record (call <see cref="Save"/> to persist).</summary>
+    /// <summary>
+    /// Stores a record (call <see cref="Save"/> to persist). Subtitles already rejected for the item stay rejected.
+    /// </summary>
     /// <param name="itemId">Item id.</param>
     /// <param name="record">The record.</param>
     public void Set(Guid itemId, ScanRecord record)
     {
         lock (_lock)
         {
-            Load()[itemId] = record;
+            var records = Load();
+            if (records.TryGetValue(itemId, out var old))
+            {
+                record.RejectedFileIds = old.RejectedFileIds.Union(record.RejectedFileIds).ToArray();
+                record.RejectedReleases = old.RejectedReleases.Union(record.RejectedReleases).ToArray();
+            }
+
+            records[itemId] = record;
         }
     }
+
+    /// <summary>Marks the subtitle downloaded for an item as not fitting, so it isn't picked again, and saves.</summary>
+    /// <param name="itemId">Item id.</param>
+    /// <param name="downloaded">The record of the download.</param>
+    public void Reject(Guid itemId, ScanRecord downloaded)
+    {
+        var release = GetRelease(downloaded);
+        lock (_lock)
+        {
+            Set(itemId, new ScanRecord
+            {
+                Name = downloaded.Name,
+                LastChecked = DateTime.UtcNow,
+                Status = ScanStatus.Rejected,
+                Detail = "Didn't fit; will look for another. " + downloaded.Detail,
+                RemovedPath = downloaded.SavedPath,
+                RejectedFileIds = downloaded.FileId is int id ? [id] : [],
+                RejectedReleases = downloaded.FileId is null && !string.IsNullOrWhiteSpace(release) ? [release] : [],
+            });
+            Save();
+        }
+    }
+
+    /// <summary>Stores the outcome of re-checking an existing subtitle, unless its record has been replaced since.</summary>
+    /// <param name="itemId">Item id.</param>
+    /// <param name="record">The record that was checked.</param>
+    /// <param name="warning">Why the subtitle may not fit, or null.</param>
+    /// <param name="matchReason">How it compares with the video, or null to keep what is known.</param>
+    public void SetWarning(Guid itemId, ScanRecord record, string? warning, string? matchReason)
+    {
+        lock (_lock)
+        {
+            if (ReferenceEquals(Load().GetValueOrDefault(itemId), record))
+            {
+                record.Warning = warning;
+                record.MatchReason = matchReason ?? record.MatchReason;
+            }
+        }
+    }
+
+    /// <summary>Gets the release name of a downloaded subtitle.</summary>
+    /// <param name="downloaded">The record, whose detail is "Forced: release" or "Full: release".</param>
+    /// <returns>The release, if known.</returns>
+    internal static string? GetRelease(ScanRecord downloaded)
+        => downloaded.Detail?.Split(": ", 2) is [_, var release] ? release : null;
 
     /// <summary>Returns a snapshot of all records.</summary>
     /// <returns>All records.</returns>
