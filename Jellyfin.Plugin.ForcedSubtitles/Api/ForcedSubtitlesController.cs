@@ -60,6 +60,7 @@ public class ForcedSubtitlesController : ControllerBase
         return new
         {
             Counts = all.GroupBy(r => r.Value.Status.ToString()).ToDictionary(g => g.Key, g => g.Count()),
+            Flagged = all.Count(r => r.Value.Warning is not null),
             Total = matching.Count,
 
             // Downloads get their own share, so daily "none available" results don't push them (and their
@@ -79,6 +80,8 @@ public class ForcedSubtitlesController : ControllerBase
                     r.Value.MatchReason,
                     r.Value.Warning,
                     CanReject = (r.Value.Status == ScanStatus.Downloaded && r.Value.SavedPath is not null) || r.Files.Count > 0,
+
+                    CanImprove = (r.Value.Status == ScanStatus.Downloaded && r.Value.SavedPath is not null) || r.Files.Count == 1,
 
                     // Not downloaded by this plugin, so the page asks before they are deleted.
                     ExistingFiles = r.Files,
@@ -322,6 +325,44 @@ public class ForcedSubtitlesController : ControllerBase
         {
             Started = true,
             Message = $"Searching again for {label} ({videos.Count} {(videos.Count == 1 ? "video" : "videos")}).{queued} Results appear below and in the log.",
+        };
+    }
+
+    /// <summary>
+    /// Looks for a better subtitle than the one a video has, in the background. The current one stays unless one is found.
+    /// </summary>
+    /// <param name="libraryManager">Library manager.</param>
+    /// <param name="itemId">The movie or episode.</param>
+    /// <returns>Whether it started, and a message for the user.</returns>
+    [HttpPost("FindBetter")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult<object> FindBetter([FromServices] ILibraryManager libraryManager, [FromQuery] Guid itemId)
+    {
+        if (!_client.IsConfigured)
+        {
+            return new { Started = false, Message = "No OpenSubtitles API key. Enter one under Advanced, then save." };
+        }
+
+        if (_client.DownloadsBlockedUntil is DateTime until)
+        {
+            return new
+            {
+                Started = false,
+                Message = $"The daily download limit is used up until {ForcedSubtitleProcessor.FormatUtc(until)}. Try again after that.",
+            };
+        }
+
+        if (libraryManager.GetItemById(itemId) is not Video video)
+        {
+            return new { Started = false, Message = "That item isn't in Jellyfin any more." };
+        }
+
+        var queued = _processor.IsRunning ? " It will start when the check that is running now finishes." : string.Empty;
+        _processor.ResearchInBackground(video.Name, [video], true);
+        return new
+        {
+            Started = true,
+            Message = $"Looking for a better subtitle for {video.Name}.{queued} The current one stays unless a better one is found. The Log tab says what happened.",
         };
     }
 

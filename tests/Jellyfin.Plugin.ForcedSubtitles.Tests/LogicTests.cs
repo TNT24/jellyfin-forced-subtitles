@@ -405,12 +405,31 @@ public class TimingMatcherTests
         }
     }
 
-    [Fact]
-    public void DifferentCut_IsBad()
+    [Theory]
+    [InlineData(80)]
+    [InlineData(100)]
+    [InlineData(120)]
+    public void DifferentCut_IsBad(int before)
     {
-        var track = Track(1);
-        var sub = Some(track, 2, 200);
-        Assert.Equal(TimingVerdict.Bad, TimingMatcher.Compare(sub.Select((t, i) => i < 100 ? t : t + 45).ToArray(), track).Verdict);
+        for (int seed = 0; seed < 8; seed++)
+        {
+            var track = Track(seed);
+            var sub = Some(track, seed + 2, 200);
+            Assert.Equal(TimingVerdict.Bad, TimingMatcher.Compare(sub.Select((t, i) => i < before ? t : t + 45).ToArray(), track).Verdict);
+        }
+    }
+
+    [Fact]
+    public void LinesMissingFromTheTrack_DoNotMakeItBad()
+    {
+        // A full track may leave out the foreign lines, which are then timed right but match nothing.
+        for (int seed = 0; seed < 8; seed++)
+        {
+            var track = Track(seed);
+            var sub = Some(track, seed + 2, 200);
+            var without = track.Where(t => !sub.Where((_, i) => i % 10 < 3).Any(s => Math.Abs(s - t) < 0.2)).ToArray();
+            Assert.Equal(TimingVerdict.Good, TimingMatcher.Compare(sub, without).Verdict);
+        }
     }
 
     [Fact]

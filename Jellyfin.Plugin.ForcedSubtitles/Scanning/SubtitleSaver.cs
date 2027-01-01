@@ -110,7 +110,7 @@ public sealed class SubtitleSaver
         return path;
     }
 
-    /// <summary>Replaces a subtitle this plugin saved, in the same folder. The old one is put back if that fails.</summary>
+    /// <summary>Replaces a subtitle, in the same folder. The old one is put back if that fails.</summary>
     /// <param name="video">The video.</param>
     /// <param name="oldPath">The subtitle to replace.</param>
     /// <param name="content">SRT content.</param>
@@ -134,7 +134,12 @@ public sealed class SubtitleSaver
         }
     }
 
-    /// <summary>Keeps a copy of a subtitle file that didn't come from this plugin, before it is changed or deleted.</summary>
+    /// <summary>Whether a subtitle file could be replaced. Checked before downloading, which uses up the allowance.</summary>
+    /// <param name="path">The file.</param>
+    /// <returns>True if its folder can be written to.</returns>
+    public bool CanReplace(string path) => CanWrite(Path.GetDirectoryName(path)!);
+
+    /// <summary>Keeps a copy of a subtitle file before it is changed or deleted.</summary>
     /// <param name="video">The video.</param>
     /// <param name="path">The file.</param>
     public void Backup(Video video, string path)

@@ -44,6 +44,9 @@ internal static class TimingMatcher
     private const double MinShare = 0.6;
     private const double MaxChance = 0.001;
 
+    // With fewer lines in place than this, one half may be right and the other not.
+    private const double ClearShare = 0.85;
+
     // As it is, and PAL speed-up (24 or 23.976 to 25 fps) undone or applied.
     private static readonly double[] Scales = [1, 25 / (24000 / 1001.0), (24000 / 1001.0) / 25, 25 / 24.0, 24 / 25.0];
 
@@ -63,24 +66,32 @@ internal static class TimingMatcher
         var inPlace = Search(sub, track, 1, InSync);
         if (inPlace.IsConvincing)
         {
-            return new TimingResult(TimingVerdict.Good);
+            return new TimingResult(inPlace.Hits < ClearShare * sub.Length && HalvesDiffer(sub, track, 1) ? TimingVerdict.Bad : TimingVerdict.Good);
         }
 
         var best = Scales.Select(s => Search(sub, track, s, MaxOffset)).MaxBy(f => f.Hits);
         if (best.IsConvincing)
         {
+            if (best.Hits < ClearShare * sub.Length && HalvesDiffer(sub, track, best.Scale))
+            {
+                return new TimingResult(TimingVerdict.Bad);
+            }
+
             return best.Scale == 1 && Math.Abs(best.Offset) <= InSync
                 ? new TimingResult(TimingVerdict.Good)
                 : new TimingResult(TimingVerdict.Fixable, best.Scale, best.Offset);
         }
 
-        // Each half fits, but differently: something was cut or added in between.
+        return HalvesDiffer(sub, track, 1) ? new TimingResult(TimingVerdict.Bad) : default;
+    }
+
+    // Each half fits, but differently: something was cut or added in between.
+    private static bool HalvesDiffer(double[] sub, double[] track, double scale)
+    {
         var half = sub.Length / 2;
-        var first = Search(sub[..half], track, 1, MaxOffset);
-        var second = Search(sub[half..], track, 1, MaxOffset);
-        return first.IsConvincing && second.IsConvincing && Math.Abs(first.Offset - second.Offset) > 1
-            ? new TimingResult(TimingVerdict.Bad)
-            : default;
+        var first = Search(sub[..half], track, scale, MaxOffset);
+        var second = Search(sub[half..], track, scale, MaxOffset);
+        return first.IsConvincing && second.IsConvincing && Math.Abs(first.Offset - second.Offset) > 1;
     }
 
     /// <summary>Reads when pictures appear in a PGS (BluRay) subtitle track.</summary>

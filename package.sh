@@ -10,8 +10,8 @@ set -e
 cd "$(dirname "$0")"
 # Each Jellyfin line gets its own last version number (….12 / ….11) so a Jellyfin 12 server, which can
 # also install 10.11 builds, always picks the newer 12 build.
-BASE_VERSION=1.5.1
-CHANGELOG="Please note: the automatic timing fix now also covers subtitle files this plugin didn't download. Ones that don't fit are corrected, or removed and searched for again, and a copy of each is kept first. To leave those files alone, turn it off under Matching (if you already turned it off in 1.5.0 or saved the settings there, your choice is kept). Results now also show which subtitle tracks are inside each video"
+BASE_VERSION=1.5.2
+CHANGELOG="A subtitle that doesn't fit now stays until a replacement has been downloaded and checked, instead of being removed first. New Find better button next to each subtitle: looks for a better one and keeps the current one unless it finds one. The timing check now also spots subtitles where only part of the film lines up. Results page: clickable counts, a background for the Already had label, and Forget history asks first"
 
 KEY="${OPENSUBTITLES_API_KEY:-}"
 if [ -z "$KEY" ] && [ -f opensubtitles-api-key.txt ]; then

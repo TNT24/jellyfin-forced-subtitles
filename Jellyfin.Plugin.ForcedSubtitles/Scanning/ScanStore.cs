@@ -66,6 +66,15 @@ public sealed class ScanRecord
     /// <summary>Gets or sets the fingerprint of the subtitle whose timing was last checked, so it is only checked once.</summary>
     public string? TimingChecked { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether the subtitle doesn't fit, and is kept only until another is found.</summary>
+    public bool NeedsReplacement { get; set; }
+
+    /// <summary>Gets or sets when a replacement was last searched for (UTC).</summary>
+    public DateTime? ReplacementChecked { get; set; }
+
+    /// <summary>Gets or sets OpenSubtitles file ids that were tried but not shown to be better than the current subtitle.</summary>
+    public int[] TriedFileIds { get; set; } = [];
+
     /// <summary>Gets or sets the OpenSubtitles file ids that don't fit this video.</summary>
     public int[] RejectedFileIds { get; set; } = [];
 

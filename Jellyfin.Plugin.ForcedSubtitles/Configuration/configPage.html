@@ -16,9 +16,10 @@
             #ForcedSubsConfigPage .fs-bad { color: #ef5350; }
             #ForcedSubsConfigPage .fs-buttons { display: flex; flex-wrap: wrap; gap: .6em; margin-top: .8em; }
             #ForcedSubsConfigPage .fs-buttons button { margin: 0; }
-            #ForcedSubsConfigPage .fs-tag { display: inline-block; min-width: 6.5em; font-size: .8em; font-weight: 600; padding: .15em .5em; border-radius: 4px; margin-right: .6em; text-align: center; }
+            #ForcedSubsConfigPage .fs-tag { display: inline-block; min-width: 6.5em; font-size: .8em; font-weight: 600; padding: .15em .5em; border-radius: 4px; margin-right: .6em; text-align: center; background: #555; color: #fff; }
             #ForcedSubsConfigPage .fs-tag-Downloaded { background: #2e7d32; }
-            #ForcedSubsConfigPage .fs-tag-NotFound { background: #555; }
+            #ForcedSubsConfigPage .fs-tag-AlreadyHas { background: #1f5f8b; }
+            #ForcedSubsConfigPage .fs-tag-flagged { background: #b23c00; }
             #ForcedSubsConfigPage .fs-tag-Rejected { background: #8a5a00; }
             #ForcedSubsConfigPage .fs-tag-Error { background: #c62828; }
             #ForcedSubsConfigPage .fs-log { max-height: 24em; overflow-y: auto; margin-top: 1em; font-size: .9em; line-height: 1.5; }
@@ -43,7 +44,14 @@
             #ForcedSubsConfigPage .fs-find-empty { padding: .6em 1em; opacity: .7; }
             #ForcedSubsConfigPage .fs-row { display: flex; align-items: center; gap: .8em; }
             #ForcedSubsConfigPage .fs-row .listItemBody { flex: 1; min-width: 0; }
-            #ForcedSubsConfigPage .fs-again, #ForcedSubsConfigPage .fs-reject { flex: none; margin: 0; font-size: .85em; }
+            #ForcedSubsConfigPage .fs-actions { flex: none; display: flex; flex-wrap: wrap; gap: .5em; }
+            #ForcedSubsConfigPage .fs-actions button { margin: 0; font-size: .85em; }
+            #ForcedSubsConfigPage .fs-counts { display: flex; flex-wrap: wrap; gap: .5em; margin: .5em 0 1em; }
+            #ForcedSubsConfigPage .fs-count { display: inline-flex; align-items: center; gap: .5em; padding: .3em .7em .3em .3em; background: rgba(128,128,128,.15); border: 1px solid transparent; border-radius: 6px; color: inherit; font: inherit; cursor: pointer; }
+            #ForcedSubsConfigPage .fs-count:hover { background: rgba(128,128,128,.3); }
+            #ForcedSubsConfigPage .fs-count.fs-count-on { border-color: #00a4dc; }
+            #ForcedSubsConfigPage .fs-count .fs-tag { margin: 0; }
+            @media (max-width: 600px) { #ForcedSubsConfigPage .fs-row { flex-direction: column; align-items: stretch; } }
             @media (max-width: 600px) { #ForcedSubsConfigPage .fs-log-row { flex-direction: column; gap: 0; } }
             @media (max-width: 600px) { #ForcedSubsConfigPage .fs-header { flex-direction: column; align-items: flex-start; } }
         </style>
@@ -226,14 +234,14 @@
                                 <input id="AutoFixTiming" type="checkbox" is="emby-checkbox" />
                                 <span>Check and correct timing automatically</span>
                             </label>
-                            <div class="fieldDescription checkboxFieldDescription">Compares each subtitle with the subtitle tracks inside the video. One that is early, late or at the wrong speed is corrected; one that can't be is replaced. The first check of a video reads the whole file, so existing subtitles are checked 40 per run. Videos without subtitle tracks can't be checked this way.</div>
+                            <div class="fieldDescription checkboxFieldDescription">Compares each subtitle with the subtitle tracks inside the video. One that is early, late or at the wrong speed is corrected; one that can't be is kept until a replacement is found. The first check of a video reads the whole file, so existing subtitles are checked 40 per run. Videos without subtitle tracks can't be checked this way.</div>
                         </div>
                         <div class="checkboxContainer checkboxContainer-withDescription">
                             <label class="emby-checkbox-label">
                                 <input id="AutoFixOthers" type="checkbox" is="emby-checkbox" />
                                 <span>Also do this for subtitle files this plugin didn't download</span>
                             </label>
-                            <div class="fieldDescription checkboxFieldDescription">Changes or removes subtitle files that were already there when they don't line up. A copy of each is kept first, in the plugin's backup folder; the log says where.</div>
+                            <div class="fieldDescription checkboxFieldDescription">Corrects or replaces subtitle files that were already there when they don't line up. A copy of each is kept first, in the plugin's backup folder; the log says where.</div>
                         </div>
                         <div class="checkboxContainer">
                             <label class="emby-checkbox-label">
@@ -261,7 +269,7 @@
                 <div class="fs-panel" data-tab="results" role="tabpanel">
                 <div class="verticalSection">
                     <h2 class="sectionTitle">Search again</h2>
-                    <div class="fieldDescription">Pick a show or movie to search OpenSubtitles for it again now, without waiting for the re-search period. Videos that already have a subtitle are skipped; if one doesn't line up, press Wrong subtitle next to it in the results below.</div>
+                    <div class="fieldDescription">Pick a show or movie to search OpenSubtitles for it again now, without waiting for the re-search period. Videos that already have a subtitle are skipped; use the buttons next to them in the results below instead.</div>
                     <div class="fs-find">
                         <div class="inputContainer" style="margin:1em 0 0">
                             <label class="inputLabel inputLabelUnfocused" for="FsFind">Show or movie</label>
@@ -281,7 +289,7 @@
 
                 <div class="verticalSection" style="margin-top:2em">
                     <h2 class="sectionTitle">Results</h2>
-                    <div id="ReportCounts" class="fieldDescription"></div>
+                    <div id="ReportCounts" class="fs-counts"></div>
                     <div class="fs-buttons">
                         <button is="emby-button" type="button" id="FsRun" class="raised emby-button"><span>Run now</span></button>
                         <button is="emby-button" type="button" id="FsRecheck" class="raised emby-button" title="Check subtitles you already have against the matching rules. Nothing is deleted or downloaded."><span>Re-check existing subtitles</span></button>
@@ -304,8 +312,9 @@
                             <option value="Error">Errors</option>
                         </select>
                     </div>
+                    <div class="fieldDescription" style="margin-top:.5em"><b>Find better</b> looks for a better subtitle and keeps the current one unless it finds one. <b>Wrong subtitle</b> deletes the current one straight away, then looks for a different one.</div>
                     <div id="ReportShown" class="fieldDescription" style="margin-top:.5em"></div>
-                    <div id="ReportList" style="max-height:30em;overflow-y:auto;margin-top:1em"></div>
+                    <div id="ReportList" style="max-height:60vh;overflow-y:auto;margin-top:1em"></div>
                 </div>
 
                 </div>
@@ -478,20 +487,23 @@
                             ? (query.filter || query.term ? 'Nothing matches.' : '')
                             : shown < r.Total ? 'Showing the latest ' + shown + ' of ' + r.Total + '. Filter by name to find older ones.' : 'Showing ' + shown + '.';
                         var c = r.Counts || {};
-                        $('#ReportCounts').textContent =
-                            'Already had subtitles: ' + (c.AlreadyHas || 0) +
-                            ' · Downloaded: ' + (c.Downloaded || 0) +
-                            ' · None available: ' + (c.NotFound || 0) +
-                            ' · Errors: ' + (c.Error || 0);
+                        $('#ReportCounts').innerHTML = [['flagged', 'May not fit', r.Flagged]].concat(['Downloaded', 'AlreadyHas', 'NotFound', 'Rejected', 'Error'].map(function (k) {
+                            return [k, labels[k], c[k]];
+                        })).filter(function (x) { return x[2] || x[0] === query.filter; }).map(function (x) {
+                            var on = x[0] === query.filter;
+                            return '<button type="button" class="fs-count' + (on ? ' fs-count-on' : '') + '" data-filter="' + x[0] + '" aria-pressed="' + on + '" title="' + (on ? 'Show everything' : 'Show only these') + '">' +
+                                '<span class="fs-tag fs-tag-' + x[0] + '">' + x[1] + '</span>' + (x[2] || 0) + '</button>';
+                        }).join('');
                         $('#ReportList').innerHTML = (r.Recent || []).map(function (x) {
                             var again = x.Status === 'Downloaded' || x.Status === 'AlreadyHas'
-                                ? (x.CanReject ? '<button is="emby-button" type="button" class="raised emby-button fs-reject" data-id="' + esc(x.ItemId) + '" data-files="' + encodeURIComponent((x.ExistingFiles || []).join('\n')) + '" title="Delete this subtitle and look for a different one"><span>Wrong subtitle</span></button>' : '') :
+                                ? (x.CanImprove ? '<button is="emby-button" type="button" class="raised emby-button fs-better" data-id="' + esc(x.ItemId) + '" title="Look for a better subtitle. The current one stays unless one is found."><span>Find better</span></button>' : '') +
+                                (x.CanReject ? '<button is="emby-button" type="button" class="raised emby-button fs-reject" data-id="' + esc(x.ItemId) + '" data-files="' + encodeURIComponent((x.ExistingFiles || []).join('\n')) + '" title="Delete this subtitle and look for a different one"><span>Wrong subtitle</span></button>' : '') :
                                 '<button is="emby-button" type="button" class="raised emby-button fs-again" data-id="' + esc(x.ItemId) + '"><span>Search again</span></button>';
                             return '<div class="listItem fs-row"><div class="listItemBody">' +
                                 '<div class="listItemBodyText"><span class="fs-tag fs-tag-' + esc(x.Status) + '">' + esc(labels[x.Status] || x.Status) + '</span>' + esc(x.Name) + '</div>' +
                                 '<div class="listItemBodyText secondary">' + esc(x.Detail) + (x.MatchReason ? ' (' + esc(x.MatchReason) + ')' : '') + ' · ' + esc(new Date(x.LastChecked).toLocaleString()) + '</div>' +
                                 '<div class="listItemBodyText secondary">Inside the video: ' + esc(x.Embedded || 'no subtitles') + '</div>' +
-                                (x.Warning ? '<div class="listItemBodyText secondary fs-warn">! May not fit: ' + esc(x.Warning) + '</div>' : '') + '</div>' + again + '</div>';
+                                (x.Warning ? '<div class="listItemBodyText secondary fs-warn">! May not fit: ' + esc(x.Warning) + '</div>' : '') + '</div>' + (again ? '<div class="fs-actions">' + again + '</div>' : '') + '</div>';
                         }).join('');
                     }, function () {
                         $('#ReportCounts').textContent = 'No results yet.';
@@ -574,7 +586,7 @@
                     post('ForcedSubtitles/Run').then(function (r) {
                         Dashboard.alert(r.Message);
                     }, function () {
-                        Dashboard.alert('Could not start the check. See the log below.');
+                        Dashboard.alert('Could not start the check. See the Log tab.');
                     }).finally(function () {
                         loadStatus();
                         loadLog();
@@ -602,10 +614,24 @@
                     loadLog();
                 });
 
-                $('#ResetHistory').addEventListener('click', function () {
-                    post('ForcedSubtitles/Reset').finally(function () {
+                $('#ReportCounts').addEventListener('click', function (e) {
+                    var count = e.target.closest('.fs-count');
+                    if (count) {
+                        var filter = count.getAttribute('data-filter');
+                        $('#FsReportFilter').value = $('#FsReportFilter').value === filter ? '' : filter;
                         loadReport();
-                        loadLog();
+                    }
+                });
+
+                $('#ResetHistory').addEventListener('click', function () {
+                    Dashboard.confirm('The next run checks every video again. Which subtitles were marked wrong is forgotten too, so they may be downloaded again. No subtitle files are deleted.', 'Forget history?', function (ok) {
+                        if (!ok) {
+                            return;
+                        }
+                        post('ForcedSubtitles/Reset').finally(function () {
+                            loadReport();
+                            loadLog();
+                        });
                     });
                 });
 
@@ -616,7 +642,7 @@
                 var findActive = -1;
                 var picked = null;
 
-                function research(itemId, statusBox) {
+                function research(itemId, statusBox, better) {
                     var show = function (ok, msg) {
                         if (statusBox) {
                             statusBox.hidden = false;
@@ -625,10 +651,10 @@
                             Dashboard.alert(msg);
                         }
                     };
-                    return post('ForcedSubtitles/Research?itemId=' + encodeURIComponent(itemId)).then(function (r) {
+                    return post('ForcedSubtitles/' + (better ? 'FindBetter' : 'Research') + '?itemId=' + encodeURIComponent(itemId)).then(function (r) {
                         show(r.Started, r.Message);
                     }, function () {
-                        show(false, 'Could not start the search. See the log below.');
+                        show(false, 'Could not start the search. See the Log tab.');
                     }).finally(function () {
                         loadStatus();
                         loadLog();
@@ -772,10 +798,10 @@
                         });
                         return;
                     }
-                    var btn = e.target.closest('.fs-again');
+                    var btn = e.target.closest('.fs-again, .fs-better');
                     if (btn) {
                         btn.disabled = true;
-                        research(btn.getAttribute('data-id'));
+                        research(btn.getAttribute('data-id'), null, btn.classList.contains('fs-better'));
                     }
                 });
 
