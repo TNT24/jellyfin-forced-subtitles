@@ -9,6 +9,22 @@
     "imageUrl": "https://raw.githubusercontent.com/TNT24/jellyfin-forced-subtitles/main/assets/logo.png",
     "versions": [
       {
+        "version": "1.5.2.12",
+        "changelog": "A subtitle that doesn't fit now stays until a replacement has been downloaded and checked, instead of being removed first. New Find better button next to each subtitle: looks for a better one and keeps the current one unless it finds one. The timing check now also spots subtitles where only part of the film lines up. Results page: clickable counts, a background for the Already had label, and Forget history asks first",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/TNT24/jellyfin-forced-subtitles/releases/download/v1.5.2/ForcedSubtitles_1.5.2.12_jellyfin-12.zip",
+        "checksum": "a712391dc1b6101a87bf5b808cafb2a8",
+        "timestamp": "2027-01-01T22:04:24Z"
+      },
+      {
+        "version": "1.5.2.11",
+        "changelog": "A subtitle that doesn't fit now stays until a replacement has been downloaded and checked, instead of being removed first. New Find better button next to each subtitle: looks for a better one and keeps the current one unless it finds one. The timing check now also spots subtitles where only part of the film lines up. Results page: clickable counts, a background for the Already had label, and Forget history asks first",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/TNT24/jellyfin-forced-subtitles/releases/download/v1.5.2/ForcedSubtitles_1.5.2.11_jellyfin-10.11.zip",
+        "checksum": "0fac0e0ed93a21c6f7861945a8c53a97",
+        "timestamp": "2027-01-01T22:04:27Z"
+      },
+      {
         "version": "1.5.1.12",
         "changelog": "Please note: the automatic timing fix now also covers subtitle files this plugin didn't download. Ones that don't fit are corrected, or removed and searched for again, and a copy of each is kept first. To leave those files alone, turn it off under Matching (if you already turned it off in 1.5.0 or saved the settings there, your choice is kept). Results now also show which subtitle tracks are inside each video",
         "targetAbi": "12.0.0.0",
