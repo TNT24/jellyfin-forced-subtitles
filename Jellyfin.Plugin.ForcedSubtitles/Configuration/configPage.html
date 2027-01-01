@@ -490,6 +490,7 @@
                             return '<div class="listItem fs-row"><div class="listItemBody">' +
                                 '<div class="listItemBodyText"><span class="fs-tag fs-tag-' + esc(x.Status) + '">' + esc(labels[x.Status] || x.Status) + '</span>' + esc(x.Name) + '</div>' +
                                 '<div class="listItemBodyText secondary">' + esc(x.Detail) + (x.MatchReason ? ' (' + esc(x.MatchReason) + ')' : '') + ' · ' + esc(new Date(x.LastChecked).toLocaleString()) + '</div>' +
+                                '<div class="listItemBodyText secondary">Inside the video: ' + esc(x.Embedded || 'no subtitles') + '</div>' +
                                 (x.Warning ? '<div class="listItemBodyText secondary fs-warn">! May not fit: ' + esc(x.Warning) + '</div>' : '') + '</div>' + again + '</div>';
                         }).join('');
                     }, function () {

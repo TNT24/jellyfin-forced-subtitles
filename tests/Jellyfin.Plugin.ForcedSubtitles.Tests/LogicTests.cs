@@ -265,6 +265,21 @@ public class ReplaceableFileTests
     }
 }
 
+public class EmbeddedTrackTests
+{
+    [Fact]
+    public void DescribesOnlyTracksInsideTheVideo()
+    {
+        static MediaBrowser.Model.Entities.MediaStream S(string codec, string? language, bool forced = false, bool external = false)
+            => new() { Type = MediaBrowser.Model.Entities.MediaStreamType.Subtitle, Codec = codec, Language = language, IsForced = forced, IsExternal = external };
+        static string? Name(string code) => code == "eng" ? "English" : null;
+        Assert.Equal(
+            "English (text), English forced (text), 2 x unknown language (picture), xyz (picture)",
+            SubtitleInspector.DescribeEmbedded([S("subrip", "eng", external: true), S("subrip", "eng"), S("subrip", "eng", true), S("PGSSUB", null), S("PGSSUB", "und"), S("PGSSUB", "xyz")], Name));
+        Assert.Null(SubtitleInspector.DescribeEmbedded([S("subrip", "eng", external: true)], Name));
+    }
+}
+
 public class TrackSourceTests
 {
     private static MediaBrowser.Model.Entities.MediaStream Stream(MediaBrowser.Model.Entities.MediaStreamType type, string codec, string? profile = null, int? height = null, bool external = false)
@@ -401,13 +416,13 @@ public class TimingMatcherTests
     [Fact]
     public void UnrelatedOrFewLines_ProveNothing()
     {
-        for (int seed = 0; seed < 60; seed++)
+        System.Threading.Tasks.Parallel.For(0, 60, seed =>
         {
             foreach (var lines in new[] { 2, 4, 8, 15, 40, 300 })
             {
                 Assert.Equal(TimingVerdict.Unknown, TimingMatcher.Compare(Some(Track(seed + 500), seed, lines), Track(seed)).Verdict);
             }
-        }
+        });
     }
 
     [Fact]

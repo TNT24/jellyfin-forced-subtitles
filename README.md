@@ -102,7 +102,7 @@ Jellyfin picks the build that matches your server version, and new releases appe
 | Where to save | Metadata folder | Jellyfin's metadata folder, next to the video, or each library's own setting. |
 | Check new videos as soon as they're added | On | Check videos a couple of minutes after Jellyfin adds them, in the background: after a library scan, real-time monitoring or a Sonarr/Radarr import. |
 | Check and correct timing automatically | On | Compares subtitles with the tracks inside the video. Early, late or wrong-speed ones are corrected; ones made for a different cut are replaced. |
-| ...also for files this plugin didn't download | Off | Does the same for subtitle files that were already there. A copy is kept first. |
+| ...also for files this plugin didn't download | On | Does the same for subtitle files that were already there. A copy is kept first. |
 | Require hash match | Off | Only accept subtitles made for your exact file. |
 | When there is no exact match | Balanced | **Balanced** needs the same source or release group; the same frame rate is only enough if the timing can be confirmed. **Strict** needs the same source or release group. Both skip a different source, cut or playback speed. **Loose** takes the best available, even if it may not line up. |
 | Replace subtitles of recent videos | On | For videos added or released in the last two weeks, keep looking daily for a subtitle made for the exact file and swap it in. Uses one download each, after videos with no subtitle have had theirs. Subtitle files you have edited are left alone. |
@@ -111,7 +111,7 @@ Jellyfin picks the build that matches your server version, and new releases appe
 | Max downloads per run | 20 | Stops each run at this many downloads. Keep it at or below your daily allowance. |
 
 The **Results** panel lists what was found, what was downloaded and what wasn't available, with **Run now**,
-**Refresh** and **Forget history** buttons. Narrow the list by name or by result, such as **May not fit**. The account box at the top also shows when the daily download limit is
+**Refresh** and **Forget history** buttons. Each row also lists the subtitle tracks inside the video. Narrow the list by name or by result, such as **May not fit**. The account box at the top also shows when the daily download limit is
 used up and when it renews.
 
 **Search again** searches OpenSubtitles for one show, season or movie straight away, without waiting for the

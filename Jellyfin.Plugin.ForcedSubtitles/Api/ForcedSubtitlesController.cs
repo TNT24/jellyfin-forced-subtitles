@@ -47,12 +47,13 @@ public class ForcedSubtitlesController : ControllerBase
 
     /// <summary>Gets counts per status and the most recent non-trivial results.</summary>
     /// <param name="libraryManager">Library manager.</param>
+    /// <param name="inspector">Subtitle inspector.</param>
     /// <param name="filter">"flagged", a <see cref="ScanStatus"/> name, or empty for everything of interest.</param>
     /// <param name="term">Part of the name, or empty.</param>
     /// <returns>The report.</returns>
     [HttpGet("Report")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult<object> GetReport([FromServices] ILibraryManager libraryManager, [FromQuery] string? filter = null, [FromQuery] string? term = null)
+    public ActionResult<object> GetReport([FromServices] ILibraryManager libraryManager, [FromServices] SubtitleInspector inspector, [FromQuery] string? filter = null, [FromQuery] string? term = null)
     {
         var all = _store.Snapshot();
         var matching = Filter(all, filter, term);
@@ -81,6 +82,7 @@ public class ForcedSubtitlesController : ControllerBase
 
                     // Not downloaded by this plugin, so the page asks before they are deleted.
                     ExistingFiles = r.Files,
+                    Embedded = inspector.DescribeEmbedded(r.Key),
                     r.Value.LastChecked
                 })
         };

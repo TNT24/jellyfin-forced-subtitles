@@ -167,6 +167,30 @@ public sealed class SubtitleInspector
             .ToList();
     }
 
+    /// <summary>Describes the subtitle tracks inside a video, for the results list.</summary>
+    /// <param name="itemId">The video's id.</param>
+    /// <returns>For example "English (text), 2 x unknown language (picture)", or null if there are none.</returns>
+    public string? DescribeEmbedded(Guid itemId)
+        => DescribeEmbedded(_mediaSourceManager.GetMediaStreams(itemId), code => _localization.FindLanguageInfo(code)?.DisplayName);
+
+    /// <summary>Describes the subtitle tracks inside a video.</summary>
+    /// <param name="streams">The video's tracks.</param>
+    /// <param name="getName">Looks up a language's name.</param>
+    /// <returns>The description, or null if there are none.</returns>
+    internal static string? DescribeEmbedded(IEnumerable<MediaStream> streams, Func<string, string?> getName)
+    {
+        var tracks = streams
+            .Where(s => s.Type == MediaStreamType.Subtitle && !s.IsExternal)
+            .OrderBy(s => s.Index)
+            .Select(s => (string.IsNullOrWhiteSpace(s.Language) || s.Language.Equals("und", StringComparison.OrdinalIgnoreCase) ? "unknown language" : getName(s.Language) ?? s.Language)
+                + (IsForced(s) ? " forced" : string.Empty)
+                + (s.IsTextSubtitleStream ? " (text)" : " (picture)"))
+            .GroupBy(d => d)
+            .Select(g => g.Count() > 1 ? $"{g.Count()} x {g.Key}" : g.Key)
+            .ToList();
+        return tracks.Count == 0 ? null : string.Join(", ", tracks);
+    }
+
     /// <summary>Lists the tracks inside a video that subtitle timing can be compared with, best first.</summary>
     /// <param name="video">The video.</param>
     /// <param name="language">The wanted language.</param>

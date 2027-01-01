@@ -58,8 +58,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>
     /// Gets or sets a value indicating whether <see cref="AutoFixTiming"/> also applies to subtitle files this plugin didn't download.
+    /// A copy of each is kept before it is changed or removed.
     /// </summary>
-    public bool AutoFixOthers { get; set; }
+    public bool AutoFixOthers { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether AI or machine translated subtitles are skipped.</summary>
     public bool SkipMachineTranslated { get; set; } = true;
