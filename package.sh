@@ -10,8 +10,8 @@ set -e
 cd "$(dirname "$0")"
 # Each Jellyfin line gets its own last version number (….12 / ….11) so a Jellyfin 12 server, which can
 # also install 10.11 builds, always picks the newer 12 build.
-BASE_VERSION=1.4.0
-CHANGELOG="Subtitles that line up: without an exact match, subtitles for a different source, cut or playback speed are skipped, with a new strictness setting. Every version of a film is checked. New Wrong subtitle button replaces a bad one, and Re-check existing subtitles flags ones that may not fit. Recent videos are upgraded when an exact match turns up. Results can be filtered"
+BASE_VERSION=1.5.0
+CHANGELOG="Subtitles that are early, late or at the wrong speed are now corrected automatically by comparing them with the subtitle tracks inside the video, and ones made for a different cut are replaced. A matching frame rate alone is no longer enough, and subtitles for cinema recordings are skipped. Wrong subtitle also works for files the plugin didn't download, keeping a copy, and an option extends the automatic fix to them. Fixed unreadable white buttons in the results"
 
 KEY="${OPENSUBTITLES_API_KEY:-}"
 if [ -z "$KEY" ] && [ -f opensubtitles-api-key.txt ]; then

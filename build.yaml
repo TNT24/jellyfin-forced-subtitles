@@ -1,7 +1,7 @@
 ---
 name: "Forced Subtitles"
 guid: "5c6b4d1e-9f3a-4b8e-a2d7-0f1e6c3b9a47"
-version: "1.4.0.12"
+version: "1.5.0.12"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 overview: "Download missing forced and foreign-language subtitles from OpenSubtitles.com"
@@ -12,5 +12,5 @@ category: "Subtitles"
 owner: "TNT24"
 artifacts:
 - "Jellyfin.Plugin.ForcedSubtitles.dll"
-changelog: "Subtitles that line up: without an exact match, subtitles for a different source, cut or playback speed are skipped, with a new strictness setting. Every version of a film is checked. New Wrong subtitle button replaces a bad one, and Re-check existing subtitles flags ones that may not fit. Recent videos are upgraded when an exact match turns up. Results can be filtered"
+changelog: "Subtitles that are early, late or at the wrong speed are now corrected automatically by comparing them with the subtitle tracks inside the video, and ones made for a different cut are replaced. A matching frame rate alone is no longer enough, and subtitles for cinema recordings are skipped. Wrong subtitle also works for files the plugin didn't download, keeping a copy, and an option extends the automatic fix to them. Fixed unreadable white buttons in the results"
 imagePath: "assets\/logo.png"
