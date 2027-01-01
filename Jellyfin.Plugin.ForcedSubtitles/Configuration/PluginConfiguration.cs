@@ -51,6 +51,16 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public bool UpgradeRecent { get; set; } = true;
 
+    /// <summary>
+    /// Gets or sets a value indicating whether subtitles are checked against the tracks inside the video, and corrected or replaced.
+    /// </summary>
+    public bool AutoFixTiming { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether <see cref="AutoFixTiming"/> also applies to subtitle files this plugin didn't download.
+    /// </summary>
+    public bool AutoFixOthers { get; set; }
+
     /// <summary>Gets or sets a value indicating whether AI or machine translated subtitles are skipped.</summary>
     public bool SkipMachineTranslated { get; set; } = true;
 

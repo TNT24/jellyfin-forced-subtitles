@@ -11,7 +11,8 @@ namespace Jellyfin.Plugin.ForcedSubtitles.Scanning;
 /// <param name="Entry">The subtitle.</param>
 /// <param name="File">Its file.</param>
 /// <param name="Reason">Why it should fit the video, for the log (e.g. "same source, same frame rate").</param>
-public sealed record RankedSubtitle(SubtitleEntry Entry, SubtitleFile File, string Reason);
+/// <param name="NeedsTimingCheck">Too little is known: only use it if its timing proves right.</param>
+public sealed record RankedSubtitle(SubtitleEntry Entry, SubtitleFile File, string Reason, bool NeedsTimingCheck = false);
 
 /// <summary>What is known about a video, to compare subtitles with.</summary>
 /// <param name="Path">Path of the video, for its release name.</param>
@@ -90,8 +91,9 @@ public static class SubtitleRanker
     /// <param name="config">Plugin settings.</param>
     /// <param name="requireHash">Only accept exact file-hash matches regardless of settings.</param>
     /// <param name="rejected">Subtitles the user said don't fit.</param>
+    /// <param name="canCheckTiming">Also list doubtful ones, marked <see cref="RankedSubtitle.NeedsTimingCheck"/>.</param>
     /// <returns>The acceptable subtitles.</returns>
-    public static IReadOnlyList<RankedSubtitle> Rank(IEnumerable<SubtitleEntry> results, string language, bool forced, VideoDetails video, PluginConfiguration config, bool requireHash = false, RejectedSubtitles? rejected = null)
+    public static IReadOnlyList<RankedSubtitle> Rank(IEnumerable<SubtitleEntry> results, string language, bool forced, VideoDetails video, PluginConfiguration config, bool requireHash = false, RejectedSubtitles? rejected = null, bool canCheckTiming = false)
     {
         var file = ParseVideo(video);
 
@@ -105,9 +107,11 @@ public static class SubtitleRanker
             .Where(r => r.Attributes.Files.Count == 1)
             .Where(r => rejected?.Contains(r.Attributes) != true)
             .Select(r => (Entry: r, Match: Compare(r.Attributes, file, video)))
-            .Where(x => x.Match.IsAcceptable(config.MatchStrictness))
-            .OrderByDescending(x => x.Match.Score(x.Entry.Attributes))
-            .Select(x => new RankedSubtitle(x.Entry, x.Entry.Attributes.Files[0], x.Match.Describe()))
+            .Select(x => (x.Entry, x.Match, IsSure: x.Match.IsAcceptable(config.MatchStrictness)))
+            .Where(x => x.IsSure || (canCheckTiming && config.MatchStrictness == MatchStrictness.Balanced && x.Match.IsPossible))
+            .OrderByDescending(x => x.IsSure)
+            .ThenByDescending(x => x.Match.Score(x.Entry.Attributes))
+            .Select(x => new RankedSubtitle(x.Entry, x.Entry.Attributes.Files[0], x.Match.Describe(), !x.IsSure))
             .ToList();
     }
 
@@ -153,6 +157,12 @@ public static class SubtitleRanker
         var source = file.Sources.Count == 0 ? CompareTracks(video.TrackSource, sub)
             : sub.Sources.Count == 0 ? Fit.Unknown
             : file.Sources.Overlaps(sub.Sources) ? Fit.Same : Fit.Conflict;
+
+        // Recorded in a cinema: never the timing of a proper release, whatever the video is.
+        if (sub.Sources.Count > 0 && sub.Sources.All(s => s == "Cinema") && !file.Sources.Contains("Cinema"))
+        {
+            source = Fit.Conflict;
+        }
 
         // Shared words out of all words, so a name that says almost nothing doesn't count as a perfect match.
         var total = file.Tags.Count + sub.Tags.Count;
@@ -247,6 +257,9 @@ public static class SubtitleRanker
     {
         public bool HasConflict => Source == Fit.Conflict || Edition == Fit.Conflict || FrameRate == Fit.Conflict;
 
+        // Nearly every film is 23.976 fps, so that alone says little.
+        public bool IsPossible => !HasConflict && FrameRate == Fit.Same;
+
         public bool IsAcceptable(MatchStrictness strictness)
         {
             if (Hash || strictness == MatchStrictness.Loose)
@@ -262,7 +275,7 @@ public static class SubtitleRanker
             var sameRelease = Source == Fit.Same || SameGroup;
             return strictness == MatchStrictness.Strict
                 ? sameRelease && Edition != Fit.Doubtful
-                : sameRelease || Source == Fit.Likely || FrameRate == Fit.Same;
+                : sameRelease || Source == Fit.Likely;
         }
 
         public double Score(SubtitleAttributes a)

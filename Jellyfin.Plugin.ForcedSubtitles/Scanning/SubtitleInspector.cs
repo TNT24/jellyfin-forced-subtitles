@@ -49,9 +49,9 @@ public sealed class SubtitleInspector
     /// <summary>Works out which subtitles a video already has in <paramref name="language"/>.</summary>
     /// <param name="video">The video.</param>
     /// <param name="language">Target language (any form Jellyfin understands, e.g. "eng").</param>
-    /// <param name="ignorePath">A subtitle file that was just deleted, which Jellyfin may still list.</param>
+    /// <param name="ignorePaths">Subtitle files that were just deleted, which Jellyfin may still list.</param>
     /// <returns>The current subtitle state.</returns>
-    public SubtitleState Inspect(Video video, string language, string? ignorePath = null)
+    public SubtitleState Inspect(Video video, string language, IReadOnlyCollection<string>? ignorePaths = null)
     {
         var aliases = _aliases.GetOrAdd(language, GetAliases);
         var streams = _mediaSourceManager.GetMediaStreams(video.Id);
@@ -60,7 +60,7 @@ public sealed class SubtitleInspector
         foreach (var s in streams.Where(s => s.Type == MediaStreamType.Subtitle))
         {
             if (!Matches(s.Language, aliases)
-                || (ignorePath is not null && string.Equals(s.Path, ignorePath, StringComparison.OrdinalIgnoreCase)))
+                || (s.Path is not null && ignorePaths?.Contains(s.Path, StringComparer.OrdinalIgnoreCase) == true))
             {
                 continue;
             }
@@ -166,6 +166,49 @@ public sealed class SubtitleInspector
             .Where(p => p is not null && p.EndsWith(".srt", StringComparison.OrdinalIgnoreCase))
             .ToList();
     }
+
+    /// <summary>Lists the tracks inside a video that subtitle timing can be compared with, best first.</summary>
+    /// <param name="video">The video.</param>
+    /// <param name="language">The wanted language.</param>
+    /// <returns>Full text and PGS tracks.</returns>
+    public List<MediaStream> GetTimingTracks(Video video, string language)
+    {
+        var aliases = _aliases.GetOrAdd(language, GetAliases);
+        return _mediaSourceManager.GetMediaStreams(video.Id)
+            .Where(s => s.Type == MediaStreamType.Subtitle && !s.IsExternal && (s.IsTextSubtitleStream || s.IsPgsSubtitleStream)
+                && !IsForced(s) && s.Title?.Contains("comment", StringComparison.OrdinalIgnoreCase) != true)
+            .OrderByDescending(s => Matches(s.Language, aliases))
+            .ThenByDescending(s => s.IsTextSubtitleStream)
+            .ThenBy(s => s.Index)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Lists the separate subtitle files that are why a video counts as covered: forced ones when the audio is in
+    /// the target language, full ones when it isn't. Subtitles inside the video can't be removed, so aren't listed.
+    /// </summary>
+    /// <param name="video">The video.</param>
+    /// <param name="language">The language.</param>
+    /// <returns>Paths of text subtitle files that exist.</returns>
+    public List<string> GetReplaceableFiles(Video video, string language)
+    {
+        var wantForced = Inspect(video, language).AudioIsTarget;
+        return PickReplaceable(_mediaSourceManager.GetMediaStreams(video.Id), _aliases.GetOrAdd(language, GetAliases), wantForced)
+            .Where(File.Exists)
+            .ToList();
+    }
+
+    /// <summary>Picks the files for <see cref="GetReplaceableFiles"/>.</summary>
+    /// <param name="streams">The video's tracks.</param>
+    /// <param name="aliases">Names of the language.</param>
+    /// <param name="forced">Whether forced or full subtitles are wanted.</param>
+    /// <returns>Paths.</returns>
+    internal static IEnumerable<string> PickReplaceable(IEnumerable<MediaStream> streams, HashSet<string> aliases, bool forced)
+        => streams
+            .Where(s => s.Type == MediaStreamType.Subtitle && s.IsExternal && Matches(s.Language, aliases) && IsForced(s) == forced)
+            .Select(s => s.Path)
+            .Where(p => Path.GetExtension(p)?.ToLowerInvariant() is ".srt" or ".ass" or ".ssa" or ".vtt")
+            .Distinct(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Works out a video's source from its tracks. Resolution alone doesn't tell: 1080p can be BluRay, streaming or TV.

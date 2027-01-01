@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.ForcedSubtitles.Configuration;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 
@@ -18,6 +19,7 @@ public sealed class SubtitleSaver
     private readonly ILibraryManager _libraryManager;
     private readonly ILibraryMonitor _libraryMonitor;
     private readonly ActivityLog _activity;
+    private readonly string _backupFolder;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SubtitleSaver"/> class.
@@ -25,8 +27,10 @@ public sealed class SubtitleSaver
     /// <param name="libraryManager">Library manager.</param>
     /// <param name="libraryMonitor">Library monitor, told about our writes so they don't trigger a rescan.</param>
     /// <param name="activity">Activity log.</param>
-    public SubtitleSaver(ILibraryManager libraryManager, ILibraryMonitor libraryMonitor, ActivityLog activity)
+    /// <param name="paths">Application paths.</param>
+    public SubtitleSaver(ILibraryManager libraryManager, ILibraryMonitor libraryMonitor, ActivityLog activity, IApplicationPaths paths)
     {
+        _backupFolder = Path.Combine(paths.PluginConfigurationsPath, "ForcedSubtitles", "backup");
         _libraryManager = libraryManager;
         _libraryMonitor = libraryMonitor;
         _activity = activity;
@@ -127,6 +131,44 @@ public sealed class SubtitleSaver
         {
             await File.WriteAllBytesAsync(oldPath, old, CancellationToken.None).ConfigureAwait(false);
             throw;
+        }
+    }
+
+    /// <summary>Keeps a copy of a subtitle file that didn't come from this plugin, before it is changed or deleted.</summary>
+    /// <param name="video">The video.</param>
+    /// <param name="path">The file.</param>
+    public void Backup(Video video, string path)
+    {
+        var folder = Path.Combine(_backupFolder, video.Id.ToString("N", CultureInfo.InvariantCulture));
+        Directory.CreateDirectory(folder);
+        var target = Path.Combine(folder, Path.GetFileName(path));
+        for (int i = 1; File.Exists(target); i++)
+        {
+            target = Path.Combine(folder, string.Format(CultureInfo.InvariantCulture, "{0}.{1}{2}", Path.GetFileNameWithoutExtension(path), i, Path.GetExtension(path)));
+        }
+
+        File.Copy(path, target);
+        _activity.Info("Kept a copy at " + target);
+    }
+
+    /// <summary>Changes a subtitle file's content. The old content stays if writing the new one fails.</summary>
+    /// <param name="path">The file.</param>
+    /// <param name="content">The new content.</param>
+    public void Overwrite(string path, byte[] content)
+    {
+        var temp = path + ".tmp";
+        _libraryMonitor.ReportFileSystemChangeBeginning(path);
+        _libraryMonitor.ReportFileSystemChangeBeginning(temp);
+        try
+        {
+            File.WriteAllBytes(temp, content);
+            File.Move(temp, path, true);
+        }
+        finally
+        {
+            File.Delete(temp);
+            _libraryMonitor.ReportFileSystemChangeComplete(temp, false);
+            _libraryMonitor.ReportFileSystemChangeComplete(path, false);
         }
     }
 

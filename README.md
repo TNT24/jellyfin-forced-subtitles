@@ -101,8 +101,10 @@ Jellyfin picks the build that matches your server version, and new releases appe
 | Full subtitles for foreign audio | On | Fetch a full subtitle when the audio isn't in your language. |
 | Where to save | Metadata folder | Jellyfin's metadata folder, next to the video, or each library's own setting. |
 | Check new videos as soon as they're added | On | Check videos a couple of minutes after Jellyfin adds them, in the background: after a library scan, real-time monitoring or a Sonarr/Radarr import. |
+| Check and correct timing automatically | On | Compares subtitles with the tracks inside the video. Early, late or wrong-speed ones are corrected; ones made for a different cut are replaced. |
+| ...also for files this plugin didn't download | Off | Does the same for subtitle files that were already there. A copy is kept first. |
 | Require hash match | Off | Only accept subtitles made for your exact file. |
-| When there is no exact match | Balanced | **Balanced** needs the same source, release group or frame rate. **Strict** needs the same source or release group. Both skip a different source, cut or playback speed. **Loose** takes the best available, even if it may not line up. |
+| When there is no exact match | Balanced | **Balanced** needs the same source or release group; the same frame rate is only enough if the timing can be confirmed. **Strict** needs the same source or release group. Both skip a different source, cut or playback speed. **Loose** takes the best available, even if it may not line up. |
 | Replace subtitles of recent videos | On | For videos added or released in the last two weeks, keep looking daily for a subtitle made for the exact file and swap it in. Uses one download each, after videos with no subtitle have had theirs. Subtitle files you have edited are left alone. |
 | Skip machine translations | On | Ignore AI or machine-translated subtitles. |
 | Re-search after (days) | 14 | How long to wait before searching again for a video where nothing was found. Videos added or released in the last two weeks are searched again daily. |
@@ -115,7 +117,7 @@ used up and when it renews.
 **Search again** searches OpenSubtitles for one show, season or movie straight away, without waiting for the
 re-search period. Start typing a name, pick it from the drop-down, choose a season (or leave *All seasons*) and click
 **Search again**. Each row in the Results panel also has its own **Search again** button. Subtitles the plugin already
-downloaded are kept; use **Wrong subtitle** to replace one. If a check is already running, the search starts as soon as it finishes.
+downloaded, and any the video already had, are kept; use **Wrong subtitle** to replace one. If a check is already running, the search starts as soon as it finishes.
 
 The **Log** panel shows what the plugin has done since Jellyfin last started: each run, each download and where it was
 saved, and anything that went wrong. Everything in it also goes to Jellyfin's server log (Dashboard → **Logs**,
@@ -137,9 +139,21 @@ language.
 
 **A subtitle doesn't line up. What can I do?**
 Press **Wrong subtitle** next to it in the Results panel. The plugin deletes it, remembers not to use it for that video
-again and looks for another. **Forget history** also forgets which subtitles were marked wrong. If the button isn't
-there, the subtitle came from somewhere else or was downloaded by an older version of the plugin: delete it in Jellyfin
-(*Edit subtitles*), then use **Search again**.
+again and looks for another. **Forget history** also forgets which subtitles were marked wrong.
+
+This also works for subtitle files that came from somewhere else. Type the film's name in the filter, or choose
+**Already had**, to list them. The plugin asks before deleting one of these, and keeps a copy in
+`plugins/configurations/ForcedSubtitles/backup`. If a search
+finds the same subtitle again, it is recognised by its timing and skipped, though checking it uses one download. If
+there is no button, the subtitle is inside the video file and can't be removed.
+
+**How does the automatic timing check work?**
+Most videos have at least one subtitle track inside them, in any language, and those are in sync. The plugin compares
+when lines start. If a subtitle is off by a steady amount, or runs at PAL speed, its times are corrected. If its two
+halves are off by different amounts, it belongs to a different cut and is replaced. Existing subtitles are checked by the
+daily run, 40 at a time, because the first check of a video reads the whole file; **Search again** checks one straight
+away. It can't judge a video with no usable tracks, or a subtitle with very few lines or nothing in common with the
+tracks. Those are left alone unless they run on after the video ends.
 
 Matching works best when file names keep the release details, such as `Film (2001) Bluray-1080p.mkv`. With a plain
 `Film (2001).mkv` the plugin looks at the folder name, then at the tracks inside the file: TrueHD, DTS-HD or PGS

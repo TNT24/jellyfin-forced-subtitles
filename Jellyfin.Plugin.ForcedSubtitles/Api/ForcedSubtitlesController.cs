@@ -46,12 +46,13 @@ public class ForcedSubtitlesController : ControllerBase
     }
 
     /// <summary>Gets counts per status and the most recent non-trivial results.</summary>
+    /// <param name="libraryManager">Library manager.</param>
     /// <param name="filter">"flagged", a <see cref="ScanStatus"/> name, or empty for everything of interest.</param>
     /// <param name="term">Part of the name, or empty.</param>
     /// <returns>The report.</returns>
     [HttpGet("Report")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult<object> GetReport([FromQuery] string? filter = null, [FromQuery] string? term = null)
+    public ActionResult<object> GetReport([FromServices] ILibraryManager libraryManager, [FromQuery] string? filter = null, [FromQuery] string? term = null)
     {
         var all = _store.Snapshot();
         var matching = Filter(all, filter, term);
@@ -65,6 +66,7 @@ public class ForcedSubtitlesController : ControllerBase
             Recent = matching
                 .GroupBy(r => r.Value.Warning is not null ? 0 : r.Value.Status == ScanStatus.Downloaded ? 1 : 2)
                 .SelectMany(g => g.OrderByDescending(r => r.Value.LastChecked).Take(200))
+                .Select(r => (r.Key, r.Value, Files: GetExistingFiles(libraryManager, r.Key, r.Value)))
                 .OrderByDescending(r => r.Value.Warning is not null)
                 .ThenByDescending(r => r.Value.LastChecked)
                 .Select(r => new
@@ -75,15 +77,23 @@ public class ForcedSubtitlesController : ControllerBase
                     r.Value.Detail,
                     r.Value.MatchReason,
                     r.Value.Warning,
-                    CanReject = r.Value.Status == ScanStatus.Downloaded && r.Value.SavedPath is not null,
+                    CanReject = (r.Value.Status == ScanStatus.Downloaded && r.Value.SavedPath is not null) || r.Files.Count > 0,
+
+                    // Not downloaded by this plugin, so the page asks before they are deleted.
+                    ExistingFiles = r.Files,
                     r.Value.LastChecked
                 })
         };
     }
 
+    private List<string> GetExistingFiles(ILibraryManager libraryManager, Guid itemId, ScanRecord record)
+        => record.Status == ScanStatus.AlreadyHas && libraryManager.GetItemById(itemId) is Video video
+            ? _processor.GetExistingFiles(video)
+            : [];
+
     /// <summary>Picks the results to list.</summary>
     /// <param name="all">All records.</param>
-    /// <param name="filter">"flagged", a status name, or empty for everything except videos that needed nothing.</param>
+    /// <param name="filter">"flagged", a status name, or empty for everything. Videos that needed nothing are then only included when searching by name.</param>
     /// <param name="term">Part of the name, or empty.</param>
     /// <returns>The matching records.</returns>
     internal static List<KeyValuePair<Guid, ScanRecord>> Filter(IEnumerable<KeyValuePair<Guid, ScanRecord>> all, string? filter, string? term)
@@ -94,7 +104,7 @@ public class ForcedSubtitlesController : ControllerBase
         return all
             .Where(r => flagged ? r.Value.Warning is not null
                 : status is not null ? r.Value.Status == status
-                : r.Value.Status != ScanStatus.AlreadyHas || r.Value.Warning is not null)
+                : text.Length > 0 || r.Value.Status != ScanStatus.AlreadyHas || r.Value.Warning is not null)
             .Where(r => text.Length == 0 || r.Value.Name.Contains(text, StringComparison.OrdinalIgnoreCase))
             .ToList();
     }
@@ -314,7 +324,7 @@ public class ForcedSubtitlesController : ControllerBase
     }
 
     /// <summary>
-    /// Deletes the subtitle this plugin downloaded for a video, remembers not to use it again, and looks for another.
+    /// Deletes the downloaded or existing subtitle file of a video, remembers not to use it again, and looks for another.
     /// </summary>
     /// <param name="libraryManager">Library manager.</param>
     /// <param name="itemId">The movie or episode.</param>
@@ -332,7 +342,7 @@ public class ForcedSubtitlesController : ControllerBase
         {
             if (!_processor.RejectSubtitle(video))
             {
-                return new { Ok = false, Message = "There is no subtitle from this plugin to remove for that video." };
+                return new { Ok = false, Message = "There is no subtitle file to remove for that video. Subtitles inside the video file can't be removed." };
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

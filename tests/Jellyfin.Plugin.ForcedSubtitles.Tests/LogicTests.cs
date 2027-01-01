@@ -123,10 +123,14 @@ public class RankerTests
         => Assert.Equal(accepted ? 1 : null, Pick("Heat.1995.BluRay-X", MatchStrictness.Balanced, video, Sub(1, true, "Heat.1995.BluRay-Y", fps: sub)));
 
     [Fact]
-    public void PlainFileName_NeedsTheSameFrameRate()
+    public void PlainFileName_SameFrameRateOnlyCountsWithATimingCheck()
     {
         Assert.Null(Pick("Heat (1995)", MatchStrictness.Balanced, 23.976f, Sub(1, true, "Heat.1995.BluRay-Y")));
-        Assert.Equal(1, Pick("Heat (1995)", MatchStrictness.Balanced, 23.976f, Sub(1, true, "Heat.1995.BluRay-Y", fps: 23.98f)));
+        Assert.Null(Pick("Heat (1995)", MatchStrictness.Balanced, 23.976f, Sub(1, true, "Heat.1995.BluRay-Y", fps: 23.98f)));
+        var listed = SubtitleRanker.Rank(
+            [Sub(1, true, "Heat.1995.BluRay-Y", fps: 23.98f), Sub(2, true, "Heat.1995.1080p.TS-Y", fps: 23.98f), Sub(3, true, "Heat.1995.BluRay-Z")],
+            "en", true, Video("/m/Heat (1995).mkv", 23.976f), Config, canCheckTiming: true);
+        Assert.Equal([(1, true)], listed.Select(x => (x.File.FileId, x.NeedsTimingCheck)));
         Assert.Null(Pick("Heat (1995)", MatchStrictness.Strict, 23.976f, Sub(1, true, "Heat.1995.BluRay-Y", fps: 23.98f)));
     }
 
@@ -236,12 +240,28 @@ public class ReportFilterTests
     [InlineData("flagged", null, "Alien")]
     [InlineData("downloaded", null, "Heat")]
     [InlineData("NotFound", "alien", "")]
+    [InlineData(null, "up", "Up")]
+    [InlineData("AlreadyHas", null, "Alien,Up")]
     public void Filters(string? filter, string? term, string expected)
     {
         KeyValuePair<Guid, ScanRecord> R(string name, ScanStatus status, string? warning = null)
             => new(Guid.NewGuid(), new ScanRecord { Name = name, Status = status, Warning = warning });
         var all = new[] { R("Alien", ScanStatus.AlreadyHas, "too long"), R("Heat", ScanStatus.Downloaded), R("Jaws", ScanStatus.NotFound), R("Up", ScanStatus.AlreadyHas) };
         Assert.Equal(expected, string.Join(',', Jellyfin.Plugin.ForcedSubtitles.Api.ForcedSubtitlesController.Filter(all, filter, term).Select(x => x.Value.Name)));
+    }
+}
+
+public class ReplaceableFileTests
+{
+    [Theory]
+    [InlineData(true, "a.eng.forced.srt")]
+    [InlineData(false, "a.eng.srt")]
+    public void OnlySeparateFilesOfTheWantedKind(bool forced, string expected)
+    {
+        static MediaBrowser.Model.Entities.MediaStream S(string? path, string language = "eng", bool isForced = false)
+            => new() { Type = MediaBrowser.Model.Entities.MediaStreamType.Subtitle, Path = path, Language = language, IsForced = isForced, IsExternal = path is not null };
+        var streams = new[] { S(null, isForced: true), S(null), S("a.eng.forced.srt", isForced: true), S("a.eng.srt"), S("a.fre.forced.srt", "fre", true), S("a.fre.srt", "fre"), S("a.eng.idx", isForced: forced) };
+        Assert.Equal([expected], SubtitleInspector.PickReplaceable(streams, ["eng", "en"], forced));
     }
 }
 
@@ -318,6 +338,107 @@ public class SubtitleTimingTests
         Assert.False(RunsPastEnd(runtime, "00:01:00", "99:59:59")); // a closing advert
         Assert.False(RunsPastEnd(null, "01:41:00", "01:42:00"));
     }
+
+    [Fact]
+    public void Fingerprint_DependsOnTimingOnly()
+    {
+        static string F(string text, System.Text.Encoding? encoding = null) => SubtitleTiming.Fingerprint((encoding ?? System.Text.Encoding.UTF8).GetBytes(text));
+        var original = F("1\r\n00:00:01,000 --> 00:00:02,500\r\nCaf\u00e9\r\n");
+        Assert.Equal(original, F("1\n00:00:01.000 --> 00:00:02.500\nCaf\u00e9\n", System.Text.Encoding.Latin1));
+        Assert.NotEqual(original, F("1\r\n00:00:01,200 --> 00:00:02,700\r\nCaf\u00e9\r\n"));
+        Assert.NotEqual(F("no cues"), F("none here"));
+    }
+}
+
+public class TimingMatcherTests
+{
+    // Dialogue like a real film's: lines every few seconds, in clusters.
+    private static double[] Track(int seed, int count = 1200)
+    {
+        var random = new Random(seed);
+        var t = 30.0;
+        return Enumerable.Range(0, count).Select(_ => t += 1.2 + (random.NextDouble() * 3) + (random.Next(12) == 0 ? 25 : 0)).ToArray();
+    }
+
+    // Some of the lines, each a little off as another person timed them.
+    private static double[] Some(double[] track, int seed, int count, double noise = 0.15)
+    {
+        var random = new Random(seed);
+        return track.OrderBy(_ => random.Next()).Take(count).Select(t => t + ((random.NextDouble() - 0.5) * 2 * noise)).Order().ToArray();
+    }
+
+    [Theory]
+    [InlineData(20)]
+    [InlineData(60)]
+    [InlineData(900)]
+    public void RecognisesGoodShiftedAndWrongSpeed(int lines)
+    {
+        for (int seed = 0; seed < 8; seed++)
+        {
+            var track = Track(seed);
+            var sub = Some(track, seed + 100, lines);
+            Assert.Equal(TimingVerdict.Good, TimingMatcher.Compare(sub, track).Verdict);
+
+            var late = TimingMatcher.Compare(sub.Select(t => t + 7.3).ToArray(), track);
+            Assert.Equal(TimingVerdict.Fixable, late.Verdict);
+            Assert.Equal(1, late.Scale);
+            Assert.InRange(late.Offset, -7.5, -7.1);
+
+            var pal = TimingMatcher.Compare(sub.Select(t => (t * 23.976 / 25) + 2).ToArray(), track);
+            Assert.Equal(TimingVerdict.Fixable, pal.Verdict);
+            Assert.All(sub, t => Assert.InRange((((t * 23.976 / 25) + 2) * pal.Scale) + pal.Offset - t, -0.6, 0.6));
+        }
+    }
+
+    [Fact]
+    public void DifferentCut_IsBad()
+    {
+        var track = Track(1);
+        var sub = Some(track, 2, 200);
+        Assert.Equal(TimingVerdict.Bad, TimingMatcher.Compare(sub.Select((t, i) => i < 100 ? t : t + 45).ToArray(), track).Verdict);
+    }
+
+    [Fact]
+    public void UnrelatedOrFewLines_ProveNothing()
+    {
+        for (int seed = 0; seed < 60; seed++)
+        {
+            foreach (var lines in new[] { 2, 4, 8, 15, 40, 300 })
+            {
+                Assert.Equal(TimingVerdict.Unknown, TimingMatcher.Compare(Some(Track(seed + 500), seed, lines), Track(seed)).Verdict);
+            }
+        }
+    }
+
+    [Fact]
+    public void Retime_ChangesOnlyTheTimes()
+    {
+        var srt = System.Text.Encoding.Latin1.GetBytes("1\r\n00:00:01,000 --> 00:00:02,500\r\nCaf\u00e9 \u00ff\r\n\r\n2\r\n01:00:00,000 --> 01:00:01,000\r\nB\r\n");
+        Assert.Equal(
+            "1\r\n00:00:00,000 --> 00:00:01,000\r\nCaf\u00e9 \u00ff\r\n\r\n2\r\n00:59:58,500 --> 00:59:59,500\r\nB\r\n",
+            System.Text.Encoding.Latin1.GetString(SubtitleTiming.Retime(srt, 1, -1.5)));
+        Assert.Equal([1, 3600], SubtitleTiming.ReadStarts(srt));
+    }
+
+    [Fact]
+    public void ReadPgs_FindsWhenPicturesAppear()
+    {
+        static byte[] Segment(double time, byte type, params byte[] data)
+        {
+            var b = new byte[13 + data.Length];
+            b[0] = (byte)'P';
+            b[1] = (byte)'G';
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(2), (uint)(time * 90000));
+            b[10] = type;
+            b[12] = (byte)data.Length;
+            data.CopyTo(b, 13);
+            return b;
+        }
+
+        static byte[] Screen(double time, byte state, byte objects) => Segment(time, 0x16, 0, 0, 0, 0, 0, 0, 0, state, 0, 0, objects);
+        byte[] sup = [.. Screen(10, 0x80, 1), .. Segment(10, 0x15, 1, 2, 3), .. Screen(12, 0, 0), .. Screen(20, 0x80, 1), .. Screen(20.5, 0, 1), .. Screen(23, 0x80, 2), .. Screen(25, 0, 0), (byte)'P'];
+        Assert.Equal([10, 20, 23], TimingMatcher.ReadPgs(sup));
+    }
 }
 
 public class ScanStoreTests
@@ -352,6 +473,13 @@ public class ScanStoreTests
             Assert.Empty(Open().Get(a)!.RejectedReleases);
             Assert.Equal(["Rel: B"], Open().Get(b)!.RejectedReleases);
             Assert.Equal(ScanStatus.Rejected, Open().Get(b)!.Status);
+
+            var c = Guid.NewGuid();
+            store.RejectExisting(c, "Film", ["c.srt"], ["T1"]);
+            Assert.Equal(["c.srt"], store.Get(c)!.RemovedPaths);
+            store.Set(c, new ScanRecord { Status = ScanStatus.NotFound });
+            store.Save();
+            Assert.Equal(["T1"], Open().Get(c)!.RejectedTimings);
         }
         finally
         {

@@ -60,11 +60,20 @@ public sealed class ScanRecord
     /// <summary>Gets or sets the deleted subtitle file, for <see cref="ScanStatus.Rejected"/>. Jellyfin may still list it.</summary>
     public string? RemovedPath { get; set; }
 
+    /// <summary>Gets or sets deleted subtitle files that didn't come from this plugin. Jellyfin may still list them.</summary>
+    public string[] RemovedPaths { get; set; } = [];
+
+    /// <summary>Gets or sets the fingerprint of the subtitle whose timing was last checked, so it is only checked once.</summary>
+    public string? TimingChecked { get; set; }
+
     /// <summary>Gets or sets the OpenSubtitles file ids that don't fit this video.</summary>
     public int[] RejectedFileIds { get; set; } = [];
 
     /// <summary>Gets or sets the releases that don't fit, for downloads from before file ids were remembered.</summary>
     public string[] RejectedReleases { get; set; } = [];
+
+    /// <summary>Gets or sets the timing of subtitles that don't fit (see <see cref="SubtitleTiming.Fingerprint"/>).</summary>
+    public string[] RejectedTimings { get; set; } = [];
 }
 
 /// <summary>
@@ -116,6 +125,7 @@ public sealed class ScanStore
             {
                 record.RejectedFileIds = old.RejectedFileIds.Union(record.RejectedFileIds).ToArray();
                 record.RejectedReleases = old.RejectedReleases.Union(record.RejectedReleases).ToArray();
+                record.RejectedTimings = old.RejectedTimings.Union(record.RejectedTimings).ToArray();
             }
 
             records[itemId] = record;
@@ -125,7 +135,8 @@ public sealed class ScanStore
     /// <summary>Marks the subtitle downloaded for an item as not fitting, so it isn't picked again, and saves.</summary>
     /// <param name="itemId">Item id.</param>
     /// <param name="downloaded">The record of the download.</param>
-    public void Reject(Guid itemId, ScanRecord downloaded)
+    /// <param name="timing">The subtitle's <see cref="SubtitleTiming.Fingerprint"/>, if the file could be read.</param>
+    public void Reject(Guid itemId, ScanRecord downloaded, string? timing = null)
     {
         var release = GetRelease(downloaded);
         lock (_lock)
@@ -139,6 +150,29 @@ public sealed class ScanStore
                 RemovedPath = downloaded.SavedPath,
                 RejectedFileIds = downloaded.FileId is int id ? [id] : [],
                 RejectedReleases = downloaded.FileId is null && !string.IsNullOrWhiteSpace(release) ? [release] : [],
+                RejectedTimings = timing is null ? [] : [timing],
+            });
+            Save();
+        }
+    }
+
+    /// <summary>Marks subtitle files that didn't come from this plugin as not fitting, and saves.</summary>
+    /// <param name="itemId">Item id.</param>
+    /// <param name="name">The item's name for display.</param>
+    /// <param name="paths">The deleted files.</param>
+    /// <param name="timings">Their fingerprints.</param>
+    public void RejectExisting(Guid itemId, string name, string[] paths, string[] timings)
+    {
+        lock (_lock)
+        {
+            Set(itemId, new ScanRecord
+            {
+                Name = name,
+                LastChecked = DateTime.UtcNow,
+                Status = ScanStatus.Rejected,
+                Detail = "Didn't fit; will look for another. Removed (copy kept) " + string.Join(", ", paths.Select(Path.GetFileName)),
+                RemovedPaths = paths,
+                RejectedTimings = timings,
             });
             Save();
         }

@@ -22,6 +22,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<OpenSubtitlesClient>();
         serviceCollection.AddSingleton<SubtitleInspector>();
         serviceCollection.AddSingleton<ScanStore>();
+        serviceCollection.AddSingleton<TimingChecker>();
         serviceCollection.AddSingleton<SubtitleSaver>();
         serviceCollection.AddSingleton<ForcedSubtitleProcessor>();
         serviceCollection.AddHostedService<DownloadLimitMonitor>();

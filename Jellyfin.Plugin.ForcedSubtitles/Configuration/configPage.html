@@ -208,7 +208,7 @@
                         <div class="selectContainer">
                             <label class="selectLabel" for="MatchStrictness">When there is no exact match</label>
                             <select is="emby-select" id="MatchStrictness" class="emby-select-withcolor emby-select">
-                                <option value="Balanced">Balanced: same source, release group or frame rate</option>
+                                <option value="Balanced">Balanced: same source or release group, or timing that checks out</option>
                                 <option value="Strict">Strict: same source or release group</option>
                                 <option value="Loose">Loose: take the best available, even if it may not line up</option>
                             </select>
@@ -220,6 +220,20 @@
                                 <span>Replace subtitles of recent videos when an exact match turns up</span>
                             </label>
                             <div class="fieldDescription checkboxFieldDescription">For videos added or released in the last two weeks, the daily run keeps looking for a subtitle made for your exact file. Each replacement uses one download, after videos with no subtitle have had theirs.</div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label class="emby-checkbox-label">
+                                <input id="AutoFixTiming" type="checkbox" is="emby-checkbox" />
+                                <span>Check and correct timing automatically</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">Compares each subtitle with the subtitle tracks inside the video. One that is early, late or at the wrong speed is corrected; one that can't be is replaced. The first check of a video reads the whole file, so existing subtitles are checked 40 per run. Videos without subtitle tracks can't be checked this way.</div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label class="emby-checkbox-label">
+                                <input id="AutoFixOthers" type="checkbox" is="emby-checkbox" />
+                                <span>Also do this for subtitle files this plugin didn't download</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">Changes or removes subtitle files that were already there when they don't line up. A copy of each is kept first, in the plugin's backup folder; the log says where.</div>
                         </div>
                         <div class="checkboxContainer">
                             <label class="emby-checkbox-label">
@@ -247,7 +261,7 @@
                 <div class="fs-panel" data-tab="results" role="tabpanel">
                 <div class="verticalSection">
                     <h2 class="sectionTitle">Search again</h2>
-                    <div class="fieldDescription">Pick a show or movie to search OpenSubtitles for it again now, without waiting for the re-search period. Subtitles this plugin already downloaded are kept; if one doesn't line up, press Wrong subtitle next to it in the results below.</div>
+                    <div class="fieldDescription">Pick a show or movie to search OpenSubtitles for it again now, without waiting for the re-search period. Videos that already have a subtitle are skipped; if one doesn't line up, press Wrong subtitle next to it in the results below.</div>
                     <div class="fs-find">
                         <div class="inputContainer" style="margin:1em 0 0">
                             <label class="inputLabel inputLabelUnfocused" for="FsFind">Show or movie</label>
@@ -285,6 +299,7 @@
                             <option value="flagged">May not fit</option>
                             <option value="Downloaded">Downloaded</option>
                             <option value="NotFound">None available</option>
+                            <option value="AlreadyHas">Already had</option>
                             <option value="Rejected">Marked wrong</option>
                             <option value="Error">Errors</option>
                         </select>
@@ -313,7 +328,7 @@
                 var pluginId = '5c6b4d1e-9f3a-4b8e-a2d7-0f1e6c3b9a47';
                 var page = document.querySelector('#ForcedSubsConfigPage');
                 var textFields = ['ApiKey', 'Username', 'Password', 'ForcedLanguage', 'RecheckAfterDays', 'MaxDownloadsPerRun', 'SaveLocation', 'MatchStrictness', 'DiscordWebhookUrl', 'PublicServerUrl'];
-                var boolFields = ['DownloadFullWhenAudioForeign', 'ScanMovies', 'ScanEpisodes', 'CheckOnLibraryScan', 'RequireHashMatch', 'UpgradeRecent', 'SkipMachineTranslated', 'NotifyDownloads', 'NotifyProblems'];
+                var boolFields = ['DownloadFullWhenAudioForeign', 'ScanMovies', 'ScanEpisodes', 'CheckOnLibraryScan', 'RequireHashMatch', 'UpgradeRecent', 'AutoFixTiming', 'AutoFixOthers', 'SkipMachineTranslated', 'NotifyDownloads', 'NotifyProblems'];
                 var labels = { Downloaded: 'Downloaded', NotFound: 'None available', Error: 'Error', AlreadyHas: 'Already had', Rejected: 'Marked wrong' };
 
                 function $(sel) { return page.querySelector(sel); }
@@ -470,8 +485,8 @@
                             ' · Errors: ' + (c.Error || 0);
                         $('#ReportList').innerHTML = (r.Recent || []).map(function (x) {
                             var again = x.Status === 'Downloaded' || x.Status === 'AlreadyHas'
-                                ? (x.CanReject ? '<button is="emby-button" type="button" class="emby-button fs-reject" data-id="' + esc(x.ItemId) + '" title="Delete this subtitle and look for a different one"><span>Wrong subtitle</span></button>' : '') :
-                                '<button is="emby-button" type="button" class="emby-button fs-again" data-id="' + esc(x.ItemId) + '"><span>Search again</span></button>';
+                                ? (x.CanReject ? '<button is="emby-button" type="button" class="raised emby-button fs-reject" data-id="' + esc(x.ItemId) + '" data-files="' + encodeURIComponent((x.ExistingFiles || []).join('\n')) + '" title="Delete this subtitle and look for a different one"><span>Wrong subtitle</span></button>' : '') :
+                                '<button is="emby-button" type="button" class="raised emby-button fs-again" data-id="' + esc(x.ItemId) + '"><span>Search again</span></button>';
                             return '<div class="listItem fs-row"><div class="listItemBody">' +
                                 '<div class="listItemBodyText"><span class="fs-tag fs-tag-' + esc(x.Status) + '">' + esc(labels[x.Status] || x.Status) + '</span>' + esc(x.Name) + '</div>' +
                                 '<div class="listItemBodyText secondary">' + esc(x.Detail) + (x.MatchReason ? ' (' + esc(x.MatchReason) + ')' : '') + ' · ' + esc(new Date(x.LastChecked).toLocaleString()) + '</div>' +
@@ -727,17 +742,32 @@
                     research(itemId, status);
                 });
 
+                function reject(button) {
+                    button.disabled = true;
+                    post('ForcedSubtitles/Reject?itemId=' + encodeURIComponent(button.getAttribute('data-id'))).then(function (r) {
+                        Dashboard.alert(r.Message);
+                    }, function () {
+                        Dashboard.alert('Could not remove the subtitle. See the Log tab.');
+                    }).finally(function () {
+                        loadReport();
+                        loadLog();
+                    });
+                }
+
                 $('#ReportList').addEventListener('click', function (e) {
                     var wrong = e.target.closest('.fs-reject');
                     if (wrong) {
-                        wrong.disabled = true;
-                        post('ForcedSubtitles/Reject?itemId=' + encodeURIComponent(wrong.getAttribute('data-id'))).then(function (r) {
-                            Dashboard.alert(r.Message);
-                        }, function () {
-                            Dashboard.alert('Could not remove the subtitle. See the Log tab.');
-                        }).finally(function () {
-                            loadReport();
-                            loadLog();
+                        var files = decodeURIComponent(wrong.getAttribute('data-files'));
+                        if (!files) {
+                            reject(wrong);
+                            return;
+                        }
+                        // Not downloaded by this plugin, so it may be the user's own: ask first.
+                        var names = files.split('\n').map(function (f) { return f.split(/[\\/]/).pop(); }).join(', ');
+                        Dashboard.confirm('This removes ' + names + ', which has no download on record here, and looks for another subtitle. There may not be one. A copy is kept in the plugin\'s backup folder; the log says where.', 'Delete this subtitle?', function (ok) {
+                            if (ok) {
+                                reject(wrong);
+                            }
                         });
                         return;
                     }

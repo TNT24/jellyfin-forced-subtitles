@@ -38,6 +38,9 @@ public sealed class ForcedSubtitleProcessor
     // How many subtitles to try for one video when they turn out not to fit its length. Each uses up a download.
     private const int MaxAttempts = 3;
 
+    // How many existing subtitles to check per run. The first check of a video reads all of it, which can take minutes.
+    private const int MaxTimingChecksPerRun = 40;
+
     private readonly ILibraryManager _libraryManager;
     private readonly SubtitleSaver _saver;
     private readonly IProviderManager _providerManager;
@@ -45,6 +48,7 @@ public sealed class ForcedSubtitleProcessor
     private readonly OpenSubtitlesClient _client;
     private readonly SubtitleInspector _inspector;
     private readonly ScanStore _store;
+    private readonly TimingChecker _timing;
     private readonly ActivityLog _activity;
     private readonly SubtitleNotifier _notifier;
     private readonly SemaphoreSlim _runLock = new(1, 1);
@@ -59,6 +63,7 @@ public sealed class ForcedSubtitleProcessor
     /// <param name="client">OpenSubtitles client.</param>
     /// <param name="inspector">Subtitle inspector.</param>
     /// <param name="store">Scan state store.</param>
+    /// <param name="timing">Timing checker.</param>
     /// <param name="activity">Activity log.</param>
     /// <param name="notifier">Discord notifications.</param>
     public ForcedSubtitleProcessor(
@@ -69,6 +74,7 @@ public sealed class ForcedSubtitleProcessor
         OpenSubtitlesClient client,
         SubtitleInspector inspector,
         ScanStore store,
+        TimingChecker timing,
         ActivityLog activity,
         SubtitleNotifier notifier)
     {
@@ -79,6 +85,7 @@ public sealed class ForcedSubtitleProcessor
         _client = client;
         _inspector = inspector;
         _store = store;
+        _timing = timing;
         _activity = activity;
         _notifier = notifier;
     }
@@ -123,20 +130,170 @@ public sealed class ForcedSubtitleProcessor
     }
 
     /// <summary>
-    /// Deletes the subtitle this plugin downloaded for a video and remembers not to use it again.
+    /// Deletes a video's subtitle and remembers not to use it again: the one this plugin downloaded or, if there
+    /// is none, the subtitle files the video already had (see <see cref="GetExistingFiles"/>).
     /// </summary>
     /// <param name="video">The video.</param>
-    /// <returns>False if there is no downloaded subtitle on record.</returns>
+    /// <returns>False if there is nothing that can be deleted.</returns>
     public bool RejectSubtitle(Video video)
     {
         if (_store.Get(video.Id) is not { Status: ScanStatus.Downloaded, SavedPath: string path } record)
         {
+            return RejectExisting(video);
+        }
+
+        var timing = File.Exists(path) ? SubtitleTiming.Fingerprint(File.ReadAllBytes(path)) : null;
+        _saver.Delete(path);
+        _store.Reject(video.Id, record, timing);
+        _activity.Info($"Subtitle for {record.Name} marked as wrong; it won't be used again");
+        QueueRefresh(video);
+        return true;
+    }
+
+    /// <summary>
+    /// Checks existing subtitles against the tracks inside their videos. Ones that are off by a steady amount are
+    /// corrected; ones that can't be are removed, so that the run goes on to look for another.
+    /// </summary>
+    private async Task FixTimingAsync(IReadOnlyList<Video> videos, PluginConfiguration config, bool again, CancellationToken cancellationToken)
+    {
+        var language = string.IsNullOrWhiteSpace(config.ForcedLanguage) ? "eng" : config.ForcedLanguage.Trim();
+        int looked = 0, corrected = 0, removed = 0;
+        foreach (var video in videos)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (looked >= MaxTimingChecksPerRun)
+            {
+                _activity.Info($"Checked the timing of {looked} subtitles; the next run carries on");
+                break;
+            }
+
+            var record = _store.Get(video.Id);
+            var own = record is { Status: ScanStatus.Downloaded, SavedPath: not null };
+            if (record is null || !(own || (record.Status == ScanStatus.AlreadyHas && config.AutoFixOthers)))
+            {
+                continue;
+            }
+
+            // Cheap checks first: this goes through every video.
+            if (record.TimingChecked is not null && !again)
+            {
+                continue;
+            }
+
+            try
+            {
+                var files = own ? [record.SavedPath!] : GetExistingFiles(video);
+                if (files.Count != 1 || !files[0].EndsWith(".srt", StringComparison.OrdinalIgnoreCase) || !File.Exists(files[0]) || !File.Exists(video.Path))
+                {
+                    continue;
+                }
+
+                var path = files[0];
+                var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                TimingResult result = default;
+                if (_timing.CanCheck(video, language))
+                {
+                    looked++;
+                    result = TimingChecker.Check(bytes, await _timing.ReadTracksAsync(video, language, cancellationToken).ConfigureAwait(false));
+                }
+
+                if (result.Verdict == TimingVerdict.Fixable)
+                {
+                    var moved = SubtitleTiming.Retime(bytes, result.Scale, result.Offset);
+                    if (SubtitleTiming.RunsPastEnd(moved, GetRuntime(video)))
+                    {
+                        // Lines up where they overlap, but was made for something longer.
+                        result = new TimingResult(TimingVerdict.Bad);
+                    }
+                    else
+                    {
+                        if (!own)
+                        {
+                            _saver.Backup(video, path);
+                        }
+
+                        _saver.Overwrite(path, moved);
+                        bytes = moved;
+                        corrected++;
+                        _activity.Info($"Corrected the subtitle for {record.Name}: {TimingChecker.Describe(result)}");
+                        QueueRefresh(video);
+                    }
+                }
+
+                // Nothing proves a subtitle right that carries on after the end.
+                var tooLong = result.Verdict != TimingVerdict.Good && SubtitleTiming.RunsPastEnd(bytes, GetRuntime(video));
+                if (result.Verdict == TimingVerdict.Bad || tooLong)
+                {
+                    _activity.Info($"The subtitle for {record.Name} doesn't fit: " + (tooLong ? "it runs on after the video ends" : "it was made for a different cut"));
+                    removed += RejectSubtitle(video) ? 1 : 0;
+                    continue;
+                }
+
+                _store.Update(video.Id, record, r =>
+                {
+                    r.TimingChecked = SubtitleTiming.Fingerprint(bytes);
+                    if (result.Verdict is TimingVerdict.Good or TimingVerdict.Fixable)
+                    {
+                        r.Warning = null;
+                        r.MatchReason = result.Verdict == TimingVerdict.Good ? WithTiming(r.MatchReason, "timing checked") : WithTiming(r.MatchReason, TimingChecker.Describe(result));
+                    }
+                });
+                if (again)
+                {
+                    _activity.Info($"Timing of the subtitle for {record.Name}: " + result.Verdict switch
+                    {
+                        TimingVerdict.Good => "lines up",
+                        TimingVerdict.Fixable => "corrected",
+                        _ => "can't be checked, as the video has no subtitle track to compare it with or they have too little in common"
+                    });
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _activity.Error("Could not check the timing of the subtitle for " + record.Name, ex);
+                _store.Update(video.Id, record, r => r.TimingChecked = "failed");
+            }
+        }
+
+        if (looked > 0 || removed > 0)
+        {
+            _store.Save();
+            _activity.Info($"Timing check done: {looked} compared, {corrected} corrected, {removed} removed");
+        }
+    }
+
+    // An exact match is recognised by its reason, so that stays as it is.
+    private static string WithTiming(string? reason, string timing)
+        => reason is null ? timing : reason == SubtitleRanker.ExactMatch || reason.Contains(timing, StringComparison.Ordinal) ? reason : reason + ", " + timing;
+
+    /// <summary>Lists the subtitle files <see cref="RejectSubtitle"/> would delete for a video with no download on record.</summary>
+    /// <param name="video">The video.</param>
+    /// <returns>Their paths.</returns>
+    public List<string> GetExistingFiles(Video video)
+    {
+        var language = Plugin.Instance?.Configuration.ForcedLanguage;
+        return _inspector.GetReplaceableFiles(video, string.IsNullOrWhiteSpace(language) ? "eng" : language.Trim());
+    }
+
+    private bool RejectExisting(Video video)
+    {
+        var files = GetExistingFiles(video);
+        if (files.Count == 0)
+        {
             return false;
         }
 
-        _saver.Delete(path);
-        _store.Reject(video.Id, record);
-        _activity.Info($"Subtitle for {record.Name} marked as wrong; it won't be used again");
+        // Where they came from isn't known, so they are recognised by their timing if a search finds them again.
+        var timings = files.Select(f => SubtitleTiming.Fingerprint(File.ReadAllBytes(f))).Distinct().ToArray();
+        foreach (var file in files)
+        {
+            _saver.Backup(video, file);
+            _saver.Delete(file);
+        }
+
+        var name = Record(video, ScanStatus.Rejected, string.Empty).Name;
+        _store.RejectExisting(video.Id, name, [.. files], timings);
+        _activity.Info($"Existing subtitle for {name} marked as wrong; it won't be used again");
         QueueRefresh(video);
         return true;
     }
@@ -201,7 +358,7 @@ public sealed class ForcedSubtitleProcessor
                         }
 
                         var tooLong = files.FirstOrDefault(f => SubtitleTiming.RunsPastEnd(File.ReadAllBytes(f), GetRuntime(video)));
-                        warning = tooLong is null ? null : $"{Path.GetFileName(tooLong)} runs on after the video ends; remove it with Jellyfin's Edit subtitles";
+                        warning = tooLong is null ? null : $"{Path.GetFileName(tooLong)} runs on after the video ends";
                     }
 
                     looked++;
@@ -354,7 +511,8 @@ public sealed class ForcedSubtitleProcessor
                     await content.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
                 }
 
-                if (SubtitleTiming.RunsPastEnd(copy.ToArray(), GetRuntime(video)))
+                if (SubtitleTiming.RunsPastEnd(copy.ToArray(), GetRuntime(video))
+                    || record.RejectedTimings.Contains(SubtitleTiming.Fingerprint(copy.ToArray())))
                 {
                     _store.Update(video.Id, record, r => r.RejectedFileIds = [.. r.RejectedFileIds, best.File.FileId]);
                     continue;
@@ -483,7 +641,13 @@ public sealed class ForcedSubtitleProcessor
                 _activity.Info($"Checking {videos.Count} videos");
             }
 
-            int downloads = 0, searched = 0, notFound = 0, errors = 0, unfit = 0;
+            // First, so that videos whose subtitle turns out wrong are searched for in the same run.
+            if (!newItemsOnly && config.AutoFixTiming)
+            {
+                await FixTimingAsync(videos, config, only is not null, cancellationToken).ConfigureAwait(false);
+            }
+
+            int downloads = 0, searched = 0, notFound = 0, errors = 0, unfit = 0, covered = 0;
             var downloaded = new List<DownloadedSubtitle>();
             var notAnalyzed = new HashSet<Guid>();
             for (int i = 0; i < videos.Count; i++)
@@ -507,6 +671,11 @@ public sealed class ForcedSubtitleProcessor
                 }
 
                 var outcome = await ProcessAsync(video, record, rejected, config, downloaded, notAnalyzed, cancellationToken).ConfigureAwait(false);
+                if (outcome?.Status == ScanStatus.AlreadyHas || (outcome is null && record?.Status == ScanStatus.Downloaded))
+                {
+                    covered++;
+                }
+
                 if (outcome is null)
                 {
                     continue;
@@ -559,6 +728,7 @@ public sealed class ForcedSubtitleProcessor
             if (only is not null)
             {
                 _activity.Info($"Re-search of {label} done: {downloads} downloaded, {notFound} with none available, {errors} failed"
+                    + (covered > 0 ? $", {covered} not searched because there is already a subtitle (use Wrong subtitle in the results to replace it)" : string.Empty)
                     + (notAnalyzed.Count > 0 ? $", {notAnalyzed.Count} not scanned by Jellyfin yet" : string.Empty));
             }
             else if (!newItemsOnly || searched > 0)
@@ -649,7 +819,7 @@ public sealed class ForcedSubtitleProcessor
     private async Task<ScanRecord?> ProcessAsync(Video video, ScanRecord? previous, RejectedSubtitles rejected, PluginConfiguration config, List<DownloadedSubtitle> downloaded, HashSet<Guid> notAnalyzed, CancellationToken cancellationToken)
     {
         var language = string.IsNullOrWhiteSpace(config.ForcedLanguage) ? "eng" : config.ForcedLanguage.Trim();
-        var state = _inspector.Inspect(video, language, previous?.RemovedPath);
+        var state = _inspector.Inspect(video, language, previous is null ? null : [.. previous.RemovedPaths, previous.RemovedPath ?? string.Empty]);
 
         // Not probed yet (e.g. just added): we can't see its embedded tracks, so don't guess. Try again later.
         if (!state.IsAnalyzed)
@@ -709,7 +879,7 @@ public sealed class ForcedSubtitleProcessor
         {
             var results = await _client.SearchAsync(query, cancellationToken).ConfigureAwait(false);
             // A title-only search can match the wrong film or show, so then only trust exact file-hash matches.
-            var candidates = SubtitleRanker.Rank(results, query.Language, wantForced, _inspector.GetDetails(video), config, !query.HasStrongId, rejected);
+            var candidates = SubtitleRanker.Rank(results, query.Language, wantForced, _inspector.GetDetails(video), config, !query.HasStrongId, rejected, config.AutoFixTiming && _timing.CanCheck(video, language));
             var kind = (wantForced ? "forced " : "full ") + language + " subtitle";
             if (candidates.Count == 0)
             {
@@ -722,6 +892,8 @@ public sealed class ForcedSubtitleProcessor
             var runtime = GetRuntime(video);
             RankedSubtitle? best = null;
             byte[] bytes = [];
+            TimingResult timing = default;
+            IReadOnlyList<List<double>>? tracks = null;
             int? remaining = null;
             foreach (var candidate in candidates.Take(MaxAttempts))
             {
@@ -733,19 +905,38 @@ public sealed class ForcedSubtitleProcessor
                     bytes = copy.ToArray();
                 }
 
-                if (!SubtitleTiming.RunsPastEnd(bytes, runtime))
+                var wasRejected = previous?.RejectedTimings.Contains(SubtitleTiming.Fingerprint(bytes)) == true;
+                timing = default;
+                if (!wasRejected && config.AutoFixTiming && candidate.Entry.Attributes.MovieHashMatch != true)
+                {
+                    tracks ??= await _timing.ReadTracksAsync(video, language, cancellationToken).ConfigureAwait(false);
+                    timing = TimingChecker.Check(bytes, tracks);
+                    if (timing.Verdict == TimingVerdict.Fixable)
+                    {
+                        bytes = SubtitleTiming.Retime(bytes, timing.Scale, timing.Offset);
+
+                        // The one marked wrong may have been corrected like this before.
+                        wasRejected = previous?.RejectedTimings.Contains(SubtitleTiming.Fingerprint(bytes)) == true;
+                    }
+                }
+
+                var unproven = timing.Verdict == TimingVerdict.Bad || (candidate.NeedsTimingCheck && timing.Verdict == TimingVerdict.Unknown);
+                if (!wasRejected && !unproven && !SubtitleTiming.RunsPastEnd(bytes, runtime))
                 {
                     best = candidate;
                     break;
                 }
 
                 unfit.Add(candidate.File.FileId);
-                _activity.Info($"Skipped {candidate.Entry.Attributes.Release} for {Record(video, ScanStatus.NotFound, string.Empty).Name}: it runs on after the video ends");
+                _activity.Info($"Skipped {candidate.Entry.Attributes.Release} for {Record(video, ScanStatus.NotFound, string.Empty).Name}: " + (wasRejected ? "it has the same timing as one marked wrong"
+                    : timing.Verdict == TimingVerdict.Bad ? "it was made for a different cut"
+                    : unproven ? "its timing could not be confirmed"
+                    : "it runs on after the video ends"));
             }
 
             if (best is null)
             {
-                return Result(ScanStatus.NotFound, $"No {kind} found that fits this file's length ({unfit.Count} tried)");
+                return Result(ScanStatus.NotFound, $"No {kind} found that fits this file ({unfit.Count} tried)");
             }
 
             string savedPath;
@@ -766,7 +957,13 @@ public sealed class ForcedSubtitleProcessor
             var record = Result(ScanStatus.Downloaded, (wantForced ? "Forced: " : "Full: ") + best.Entry.Attributes.Release);
             record.SavedPath = savedPath;
             record.FileId = best.File.FileId;
-            record.MatchReason = best.Reason;
+            record.MatchReason = timing.Verdict switch
+            {
+                TimingVerdict.Good => WithTiming(best.Reason, "timing checked"),
+                TimingVerdict.Fixable => WithTiming(best.Reason, TimingChecker.Describe(timing)),
+                _ => best.Reason
+            };
+            record.TimingChecked = SubtitleTiming.Fingerprint(bytes);
             downloaded.Add(new DownloadedSubtitle(
                 video.Id,
                 record.Name,
@@ -781,7 +978,7 @@ public sealed class ForcedSubtitleProcessor
                 language,
                 record.Name,
                 best.Entry.Attributes.Release,
-                best.Reason,
+                record.MatchReason,
                 remaining is int left ? $"; {left} downloads left today" : string.Empty));
             return record;
         }
